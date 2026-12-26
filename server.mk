@@ -58,6 +58,7 @@ endif
 # components
 
 include mk/deploy.mk
+include mk/predeploy.mk
 include mk/systemd.mk
 
 # ==========================================================================

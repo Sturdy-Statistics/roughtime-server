@@ -177,6 +177,13 @@ If verification fails, you will need to restore your plaintext backups to `/dev/
 
 The deployment process uses a dedicated system user (`roughtime`) and a release-management directory structure to keep your production environment clean.
 
+### Check compatibility before deployment
+
+On your development machine, run `make -f server.mk predeploy` on the revision you intend to ship.
+It checks each enabled wire version with an independent Go client against a temporary loopback server.
+For an existing local server or a specific JAR, see the [pre-deploy check](README.md#pre-deploy-interoperability-check).
+This is a separate check. The deployment targets still pull and build on the host and do not run it automatically.
+
 ### Initial Deploy
 
 To perform the first build and start:

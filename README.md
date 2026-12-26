@@ -40,6 +40,8 @@ The server manages thread lifecycle passively via channel closure, rather than n
 
 ## Quick Start
 
+For a local interoperability check with temporary keys, run `make -f server.mk predeploy`. See [Pre-deploy interoperability check](#pre-deploy-interoperability-check).
+
 1. **Run the server**
 
 This uses ad hoc keys and is NOT secure for production use.
@@ -58,6 +60,67 @@ If you use [ours](https://github.com/Sturdy-Statistics/roughtime-client), you ca
 ```
 clj -M:run :address "127.0.0.1:2002" :protocol "udp" :public-key "<YOUR-KEY-B64>" :version-no "0x8000000c"
 ```
+
+## Pre-deploy interoperability check
+
+Run this on your development machine from the server repository before deploying.
+
+```sh
+make -f server.mk predeploy
+```
+
+The target runs the UDP pipeline on an OS-assigned port on `127.0.0.1`, with a fresh in-memory signing identity.
+It uses the protocol dependency pinned in `deps.edn` and stops the temporary server even if a probe fails.
+It skips Bailey, TPM provisioning, key rotation and nginx. It leaves your running service and deployment files alone.
+
+You need Make, the Clojure CLI and Go. The first run builds [Tanner Ryan's roughtime-debug v1.28.5](https://github.com/tannerryan/roughtime/tree/v1.28.5/cmd/roughtime-debug) under `target/interop/`.
+The [pinned module](https://github.com/tannerryan/roughtime/blob/v1.28.5/go.mod) requires Go 1.27.5 or newer. Go can download the toolchain automatically if enabled.
+Building may require network access. All Roughtime probes stay on IPv4 loopback.
+
+### Testing a specific build
+
+```sh
+# Use the adjacent ../roughtime-protocol checkout while developing a fix.
+make -f server.mk predeploy RT_LOCAL_PROTOCOL=1
+
+# The build clears target/ and writes one standalone JAR.
+clojure -T:build uber &&
+  jar="$(ls target/roughtime-server-*-standalone.jar)" &&
+  make -f server.mk predeploy RT_JAR="$jar"
+```
+
+### Checking an already running server
+
+```sh
+# Defaults to 127.0.0.1:2002 and the :b64 field in artifacts/longterm.pub.
+make -f server.mk predeploy-running
+
+# Alternatively, pass the local server's port and base64 public key.
+make -f server.mk predeploy-running RT_PORT=12002 RT_PUBKEY="$LOCAL_PUBLIC_KEY"
+```
+
+This target only runs the client. It never starts or stops the server.
+
+### Interpreting results
+
+The check invokes the Go client with `-flex -ver` separately for every enabled wire version. A broad scan alone can succeed with just one verified response.
+Each selected version must authenticate, respect the UDP size limit, report the server's expected ten-second radius, and include the client's local receive time in the signed interval.
+The shared `draft-12` identifier must pass the typed probe used by drafts 14–15. An untyped fallback counts as a failure.
+Any failed version makes the command exit nonzero. The Go client may retry with a different padding size, so a pass covers at least one request size per version.
+Sequential probes cover single-request behavior. They do not exercise batching under load.
+
+With `roughtime-protocol` 0.2.0 or 0.2.1, expect five passes and six failures.
+Google reports a ten-microsecond radius, draft 02 fails Merkle verification, and drafts 01, 03, 04 and 06 fail the calendar check.
+These failures keep the command's exit status nonzero.
+
+For diagnosis, restrict the versions or show the Go client's full output. A subset only reports on the selected versions.
+
+```sh
+make -f server.mk predeploy RT_VERSIONS="draft-08 draft-12"
+make -f server.mk predeploy-running RT_VERSIONS="draft-02" RT_VERBOSE=1
+```
+
+Run `clojure -X:test` for the offline tests. They do not require Go or a running server.
 
 ## Design Principles
 

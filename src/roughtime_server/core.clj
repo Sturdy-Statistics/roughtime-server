@@ -140,10 +140,10 @@
     ;; batched responses are faster if we have more than 1 request
     (respond-batch request-batch)))
 
-(defn launch
-  []
-  (let [server-map     (server/run-server! (config/host) (config/port))
-        datagram-ch    (:channel server-map)
+(defn launch-pipeline!
+  "Attach the batcher, workers and sender to a bound UDP server. Returns stop!."
+  [server-map]
+  (let [datagram-ch    (:channel server-map)
         request-ch     (:request-channel server-map)
         ;;
         batch-ch       (batcher/run-batcher! {:request-channel request-ch
@@ -187,6 +187,9 @@
               (t/log! {:level :info :id ::shutdown-done :msg "Shutdown complete."})
               (t/stop-handlers!))]
       stop!)))
+
+(defn launch []
+  (launch-pipeline! (server/run-server! (config/host) (config/port))))
 
 (defn add-shutdown-hook! [stop-fn]
   (.addShutdownHook (Runtime/getRuntime)

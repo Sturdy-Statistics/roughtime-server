@@ -15,6 +15,13 @@
  :aliases {:run
            {:main-opts ["-m" "roughtime-server.core"]}
 
+           :interop
+           {:extra-paths ["test"]
+            :main-opts ["-m" "roughtime-server.interop"]}
+
+           :local-protocol
+           {:override-deps {com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}}
+
            :local-deps
            {:extra-deps {com.sturdystats/sturdy-fs {:local/root "../sturdy-fs"}
                          com.sturdystats/bailey    {:local/root "../bailey"}
