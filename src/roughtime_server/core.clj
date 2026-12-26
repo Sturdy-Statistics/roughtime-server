@@ -119,13 +119,20 @@
                :id ::respond
                :error ex}))))
 
+(defn- log-batch-error [version ex]
+  (t/log! {:level :error
+           :id ::batch-version-failed
+           :msg "Failed to generate responses for one protocol version"
+           :data {:version version :exception (.getName (class ex))}}))
+
 (defn respond-batch
   "make a closure around s/batch-respond which is a single-arg function of the
   batch of request-packets"
   [request-batch]
   (try
     (s/batch-respond request-batch @cert
-                     {:min-size-bytes (config/min-msg-size)})
+                     {:min-size-bytes (config/min-msg-size)
+                      :on-batch-error log-batch-error})
     (catch Exception ex
       (t/log! {:level :error
                :id ::batch-respond

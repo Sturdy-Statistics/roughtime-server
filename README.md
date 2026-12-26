@@ -5,6 +5,9 @@ This repository implements a RoughTime server in Clojure.
 The server uses the [Sturdy Statistics](https://github.com/Sturdy-Statistics/roughtime-protocol) implementation of the [roughtime protocol](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15).
 The server itself is built using `core.async` to batch responses.
 
+**IETF drafts 01 and 02 have partial support.** The server answers these drafts
+only when a request is alone in its batch. See [Batching](#3-batching) for the drop policy.
+
 ## Architecture Overview
 
 The server is structured as a linear pipeline:
@@ -107,7 +110,9 @@ The check invokes the Go client with `-flex -ver` separately for every enabled w
 Each selected version must authenticate, respect the UDP size limit, report the server's expected ten-second radius, and include the client's local receive time in the signed interval.
 The shared `draft-12` identifier must pass the typed probe used by drafts 14–15. An untyped fallback counts as a failure.
 Any failed version makes the command exit nonzero. The Go client may retry with a different padding size, so a pass covers at least one request size per version.
-Sequential probes cover single-request behavior. They do not exercise batching under load.
+The probes run sequentially, including drafts 01 and 02. A pass for either
+draft covers a single request. The [offline worker test](test/roughtime_server/worker_test.clj)
+checks mixed batches and reply destinations.
 
 With `roughtime-protocol` 0.2.0 or 0.2.1, expect five passes and six failures.
 Google reports a ten-microsecond radius, draft 02 fails Merkle verification, and drafts 01, 03, 04 and 06 fail the calendar check.
@@ -146,13 +151,18 @@ When overloaded:
 
 RoughTime responses have a large fixed cost (~30 μs) and a small per-request cost (~4 μs).
 
-The batcher groups requests until either:
+The batcher collects datagrams until it reaches `max-batch-size` (default 256)
+or the input is idle for `flush-ms` (default 100 ms). Two requests arriving
+within that interval can share a batch even under light load.
 
-- `max-batch` is reached, or
-- `flush-ms` elapses
+**Drafts 01 and 02 are single-request only.** Each distinct nonce would require
+a separate signature. When the batch contains two or more datagrams, the
+server silently drops any request negotiated as draft 01 or 02. This applies
+even when only one request in the batch selects that draft.
 
-This improves throughput while bounding latency.
-The commandline args `max-batch-size` and `flush-ms` allow you to customize these values.
+For example, a batch of drafts `[01 08 02 08]` produces two draft-08 replies
+with one shared signature, each sent to its original requester. A batch of
+`[01 02]` produces no replies.
 
 ### 4. CPU Isolation
 

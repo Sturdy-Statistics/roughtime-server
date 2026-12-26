@@ -1,0 +1,40 @@
+(ns roughtime-server.worker-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [roughtime-protocol.client :as client]
+            [roughtime-protocol.compat :as compat]
+            [roughtime-protocol.request :as request]
+            [roughtime-protocol.server :as protocol]
+            [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.util :as u]
+            [roughtime-server.config :as config]
+            [roughtime-server.core :as core]
+            [roughtime-server.worker :as worker])
+  (:import (java.net InetSocketAddress)))
+
+(defn- datagram [i draft]
+  (let [version (+ 0x80000000 draft)
+        nonce (byte-array (compat/required-nonce-length version) (byte i))]
+    {:src (InetSocketAddress. "127.0.0.1" (+ 12000 i))
+     :request-bytes (request/make-request {:ver [version] :nonce nonce})}))
+
+(deftest single-request-only-drafts
+  (let [lt (sign/gen-ed25519-kp)
+        pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))]
+    (with-redefs [core/cert (atom (protocol/mint-new-certificate-map (.getPrivate lt)))
+                  config/min-msg-size (constantly 1012)]
+      (doseq [[drafts kept] [[[1] [0]]
+                             [[2] [0]]
+                             [[1 2 1 2] []]
+                             [[1 8 2 8] [1 3]]]]
+        (testing (str "UDP batch with drafts " drafts)
+          (let [batch (mapv datagram (range) drafts)
+                expected (mapv batch kept)
+                replies (#'worker/process-batch {:batch batch} core/respond)]
+            (is (= (mapv :src expected) (mapv :src replies)))
+            ;; Match each reply to the original datagram for that destination.
+            (doseq [[req reply] (map vector expected replies)]
+              (let [exchange (client/response->exchange
+                              {:request-bytes (:request-bytes req)
+                               :response-bytes {:bytes (:response-bytes reply)}
+                               :server-map {:public-key pub}})]
+                (is (= :ok (client/validate-response exchange)))))))))))
