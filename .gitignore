@@ -5,3 +5,4 @@ logs
 target/
 artifacts/
 resources/
+/TASKS.md
