@@ -1,7 +1,8 @@
 (ns roughtime-server.batcher
   (:require
    [clojure.core.async :as a]
-   [roughtime-server.config :as config]))
+   [roughtime-server.config :as config]
+   [roughtime-server.supervision :as supervision]))
 
 (set! *warn-on-reflection* true)
 
@@ -18,23 +19,22 @@
             (recur batch next-req)
             batch))))))
 
-(defn- run-batcher-loop!
+(defn- collect-batches!
   [{:keys [request-channel batch-channel max-batch flush-ms]}]
+  (loop []
+    (when-let [first-req (a/<!! request-channel)]
+      (let [batch (pull-batch first-req request-channel max-batch flush-ms)]
+        (when (a/>!! batch-channel {:batch batch :batch-queued-ns (System/nanoTime)})
+          (recur))))))
+
+(defn- run-batcher-loop! [{:keys [batch-channel termination] :as opts}]
   (try
-    (loop []
-      (when-let [first-req (a/<!! request-channel)]
-        (let [batch (pull-batch first-req request-channel max-batch flush-ms)]
-          (when (a/>!! batch-channel {:batch batch :batch-queued-ns (System/nanoTime)})
-            (recur)))))
+    (supervision/run-stage! termination :batcher #(collect-batches! opts))
     (finally
       (a/close! batch-channel))))
 
-(defn run-batcher!
-  [{:keys [request-channel max-batch flush-ms]}]
+(defn run-batcher! [opts]
   (let [batch-channel (a/chan (config/batch-queue-depth))]
     (a/thread
-      (run-batcher-loop! {:request-channel request-channel
-                          :batch-channel batch-channel
-                          :max-batch max-batch
-                          :flush-ms flush-ms}))
+      (run-batcher-loop! (assoc opts :batch-channel batch-channel)))
     batch-channel))

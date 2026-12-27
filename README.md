@@ -39,7 +39,8 @@ Each stage has a single responsibility:
 | Workers    | Generate RoughTime responses (CPU-bound)     |
 | Sender     | Send responses back via UDP                  |
 
-The server manages thread lifecycle passively via channel closure, rather than needing explicit stop signals.
+The main thread supervises all four stages. See [Pipeline supervision](#5-pipeline-supervision)
+for the failure and restart policy.
 
 ## Quick Start
 
@@ -177,9 +178,24 @@ core.async/pipeline-blocking
 
 The commandline arg `num-workers` allows you to customize the number of workers in the pool.
 
-### 5. Graceful Shutdown via Channel Closure
+### 5. Pipeline supervision
 
-Shutdown flows naturally downstream:
+If the receiver, batcher, worker pipeline or sender exits unexpectedly, the
+server names the first failed stage on standard error, logs a fatal event
+with the cause when available, and exits with status 1. The same policy
+applies to unexpected exceptions inside the worker pool. The
+[systemd unit](conf/roughtime.service) sets `Restart=on-failure` and
+`RestartSec=2`. Check `journalctl -u roughtime` for the failure and restart.
+
+Rejected requests and recoverable UDP send errors affect individual replies.
+A stalled or stopped stats collector can lose samples without restarting the
+service. Supervision detects exits and exceptions, so a stage that stays
+alive while blocked will not trigger a restart.
+
+### 6. Graceful Shutdown via Channel Closure
+
+A requested stop marks the pipeline as shutting down before closing the
+socket. The resulting stage exits are expected.
 
 1. UDP socket is closed
 2. `request-channel` closes

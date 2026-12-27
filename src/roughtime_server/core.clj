@@ -117,7 +117,8 @@
     (catch Exception ex
       (t/log! {:level :error
                :id ::respond
-               :error ex}))))
+               :error ex})
+      nil)))
 
 (defn- log-batch-error [version ex]
   (t/log! {:level :error
@@ -136,7 +137,9 @@
     (catch Exception ex
       (t/log! {:level :error
                :id ::batch-respond
-               :error ex}))))
+               :error ex})
+      ;; Preserve one slot per request even when the batch cannot be parsed.
+      (vec (repeat (count request-batch) nil)))))
 
 (defn respond
   [request-batch]
@@ -147,65 +150,65 @@
     ;; batched responses are faster if we have more than 1 request
     (respond-batch request-batch)))
 
+(defn- stop-pipeline! [server-map worker-map sender-done]
+  (t/log! {:level :info :id ::shutdown :msg "Stopping UDP server..."})
+  ((:stop server-map))
+  (let [timeout (a/timeout 200)
+        [_ ch] (a/alts!! [sender-done timeout] :priority true)]
+    (when (= ch timeout)
+      (t/log! {:level :warn :id ::shutdown-escalate :msg "Force-stopping UDP server..."})
+      ((:stop worker-map))
+      (.interrupt ^Thread (:thread server-map))))
+  ((:join server-map) {:msec 200})
+  (a/alts!! [sender-done (a/timeout 200)] :priority true)
+  (t/log! {:level :info :id ::shutdown-done :msg "Shutdown complete."})
+  (t/stop-handlers!))
+
 (defn launch-pipeline!
-  "Attach the batcher, workers and sender to a bound UDP server. Returns stop!."
-  [server-map]
-  (let [datagram-ch    (:channel server-map)
-        request-ch     (:request-channel server-map)
-        ;;
-        batch-ch       (batcher/run-batcher! {:request-channel request-ch
-                                              :max-batch (config/max-batch-size)
-                                              :flush-ms (config/flush-ms)})
-        ;;
-        worker-map     (worker/launch-workers! {:batch-channel batch-ch
-                                                :respond-fn respond
-                                                :num-workers (config/num-workers)})
-        response-ch    (:response-channel worker-map)
+  "Attach the pipeline to a bound UDP server and return an idempotent stop function.
+  The server's :termination promise receives the first failed stage or nil
+  when shutdown was requested."
+  [{:keys [channel request-channel termination] :as server-map}]
+  (let [batches (batcher/run-batcher! {:request-channel request-channel
+                                       :max-batch (config/max-batch-size)
+                                       :flush-ms (config/flush-ms)
+                                       :termination termination})
+        workers (worker/launch-workers! {:batch-channel batches
+                                         :respond-fn respond
+                                         :num-workers (config/num-workers)
+                                         :termination termination})
+        sender-done (sender/run-sender! {:response-channel (:response-channel workers)
+                                         :datagram-channel channel
+                                         :termination termination})
+        shutdown (delay
+                   ;; Mark intentional shutdown before closing any channel.
+                   ;; A failure already delivered by a stage still wins.
+                   (when termination (deliver termination nil))
+                   (stop-pipeline! server-map workers sender-done))]
+    (fn [] (force shutdown))))
 
-        ;;
-        sender-done-ch (sender/run-sender! {:response-channel response-ch
-                                            :datagram-channel datagram-ch})]
-    (letfn [(stop! []
-
-              ;; phase 1: graceful
-              (t/log! {:level :info :id ::shutdown :msg "Stopping UDP server (graceful)..."} )
-              (let [server-stop-fn (:stop server-map)]
-                (try (server-stop-fn) (catch Throwable _)))
-
-              ;; wait up to 200ms for queued requests to drain
-              (let [timeout-ch     (a/timeout 200)
-                    [_ ch]         (a/alts!! [sender-done-ch timeout-ch] :priority true)
-                    worker-stop-fn (:stop worker-map)]
-
-                ;; timed out → work still in the pipeline
-                ;; phase 2: forceful
-                (when (= ch timeout-ch)
-                  (t/log! {:level :warn :id ::shutdown-escalate :msg "Force-stopping UDP server..."} )
-                  (worker-stop-fn)
-                  (.interrupt ^Thread (:th server-map))))
-
-              ;; make sure we're closed
-              (let [server-join   (:join server-map)]
-                (try (server-join {:msec 200}) (catch Throwable _)))
-
-              (let [timeout-ch (a/timeout 200)]
-                (try (a/alts!! [sender-done-ch timeout-ch] :priority true) (catch Throwable _)))
-
-              (t/log! {:level :info :id ::shutdown-done :msg "Shutdown complete."})
-              (t/stop-handlers!))]
-      stop!)))
-
-(defn launch []
-  (launch-pipeline! (server/run-server! (config/host) (config/port))))
+(defn launch
+  "Start the server and return its stop function. Supply a promise to observe termination."
+  ([] (launch (promise)))
+  ([termination]
+   (launch-pipeline! (server/run-server! (config/host) (config/port) termination))))
 
 (defn add-shutdown-hook! [stop-fn]
-  (.addShutdownHook (Runtime/getRuntime)
-                    (Thread.
-                     #(do (t/log! {:level :info
-                                   :id ::shutdown
-                                   :msg "Caught SIGTERM. Shutting down..."})
-                          (try (stop-fn)
-                               (catch Throwable _))))))
+  (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop-fn)))
+
+(defn- fail-pipeline! [{:keys [stage cause]}]
+  (try
+    ;; Keep the stage visible in the journal even if logging itself failed.
+    (binding [*out* *err*]
+      (println (str "Fatal pipeline exit in " (name stage) " ("
+                    (if cause (.getName (class cause)) "unexpected return") ")"))
+      (flush))
+    (t/log! {:level :fatal :id ::pipeline-failed
+             :msg "Critical pipeline stage exited"
+             :data {:stage stage}
+             :error cause})
+    (finally
+      (System/exit 1))))
 
 (defn -main [& argv]
   (try
@@ -228,9 +231,11 @@
        {:rotate-bailey! rotate-bailey!
         :install-new-cert! rotate-cert-fn}))
 
-    (let [stop! (launch)]
+    (let [termination (promise)
+          stop! (launch termination)]
       (add-shutdown-hook! stop!)
-      @(promise))
+      (when-let [failure @termination]
+        (fail-pipeline! failure)))
 
     (catch Exception e
       (print-stack-trace e)

@@ -2,7 +2,7 @@
   (:require
    [clojure.core.async :as a]
    [roughtime-server.config :as config]
-   [taoensso.telemere :as t]))
+   [roughtime-server.supervision :as supervision]))
 
 (set! *warn-on-reflection* true)
 
@@ -27,34 +27,18 @@
                                :batch-size batch-size
                                :response-queued-ns t1)))]
       ;; drop items without a response
-      (remove nil?
-              (mapv xf batch responses)))))
-
-(defn- process-batch-safe
-  [batch batch-respond]
-  (try (or (vec (process-batch batch batch-respond)) [])
-       (catch Throwable thr
-         ;; log error
-         (t/log! {:level :error
-                  :id ::process-batch
-                  :error thr})
-         ;; return an empty batch
-         [])))
+      (filterv some? (mapv xf batch responses)))))
 
 (defn launch-workers!
-  [{:keys [batch-channel
-           respond-fn
-           num-workers]}]
-
-  (letfn [(proc [batch] (process-batch-safe batch respond-fn))]
-    (let [response-channel (a/chan (config/response-queue-depth))
-          ;; transducer expands each batch into 0..N response maps
-          xf (map proc)] ;; (mapcat proc)
-
-      ;; close? = true means: when batch-channel closes, response-channel closes too
-      (a/pipeline-blocking num-workers response-channel xf batch-channel true)
-
-      {:response-channel response-channel
-       ;; graceful stop: close upstream (batch-channel) and let it drain.
-       ;; this is a hard stop: drops in-flight responses
-       :stop (fn [] (a/close! response-channel))})))
+  [{:keys [batch-channel respond-fn num-workers termination]}]
+  (let [responses (a/chan (config/response-queue-depth))
+        xf (map #(process-batch % respond-fn))
+        ;; Transducer exceptions are handled inside core.async, separately
+        ;; from completion of the pipeline's output loop.
+        on-error (when termination #(supervision/exited! termination :workers %))
+        done (a/pipeline-blocking num-workers responses xf batch-channel false on-error)]
+    (a/take! done (fn [_]
+                    (supervision/exited! termination :workers nil)
+                    (a/close! responses)))
+    {:response-channel responses
+     :stop #(a/close! responses)}))

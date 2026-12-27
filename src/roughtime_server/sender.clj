@@ -3,6 +3,7 @@
    [clojure.core.async :as a]
    [roughtime-server.config :as config]
    [roughtime-server.stats :as stats]
+   [roughtime-server.supervision :as supervision]
    [taoensso.telemere :as t])
   (:import
    (java.io IOException)
@@ -58,17 +59,20 @@
       :worker-queue (- worker-started-ns batch-queued-ns)
       :snd-queue    (- send-start-ns response-queued-ns)})))
 
-(defn- run-sender-loop!
+(defn- send-batches!
   [{:keys [response-channel datagram-channel stats-channel]}]
+  (loop []
+    (when-let [batch (a/<!! response-channel)]
+      (let [send-start-ns (System/nanoTime)]
+        (doseq [{:keys [src request-bytes response-bytes] :as req} batch]
+          (let [t0 (System/nanoTime)]
+            (when (send-one! datagram-channel src request-bytes response-bytes)
+              (send-stats! stats-channel req send-start-ns (- (System/nanoTime) t0))))))
+      (recur))))
+
+(defn- run-sender-loop! [{:keys [termination stats-channel] :as opts}]
   (try
-    (loop []
-      (when-let [batch (a/<!! response-channel)]
-        (let [send-start-ns (System/nanoTime)]
-          (doseq [{:keys [src request-bytes response-bytes] :as req} batch]
-            (let [t0 (System/nanoTime)]
-              (when (send-one! datagram-channel src request-bytes response-bytes)
-                (send-stats! stats-channel req send-start-ns (- (System/nanoTime) t0))))))
-        (recur)))
+    (supervision/run-stage! termination :sender #(send-batches! opts))
     (catch ClosedChannelException _ nil)
     (finally
       (a/close! stats-channel))))
@@ -76,11 +80,8 @@
 (defn run-sender!
   "start a background thread which reads responses from `response-channel`
   and sends them via `datagram-channel`"
-  [{:keys [response-channel
-           datagram-channel]}]
+  [opts]
   (let [stats-ch (a/chan (config/stats-queue-depth))]
     ;; start the stats loop
     (stats/stats-loop stats-ch)
-    (a/thread (run-sender-loop! {:response-channel response-channel
-                                 :datagram-channel datagram-channel
-                                 :stats-channel stats-ch}))))
+    (a/thread (run-sender-loop! (assoc opts :stats-channel stats-ch)))))
