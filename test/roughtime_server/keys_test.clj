@@ -1,0 +1,75 @@
+(ns roughtime-server.keys-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [roughtime-protocol.cert :as cert]
+            [roughtime-protocol.config :as protocol-config]
+            [roughtime-protocol.server :as protocol]
+            [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.util :as u]
+            [roughtime-server.core :as core]
+            [roughtime-server.keys :as keys]
+            [taoensso.telemere :as t]))
+
+(defn- at-second [now f]
+  (with-redefs [u/now-seconds (fn ^long [] now)
+                u/now-micros (fn ^long [] (* now 1000000))]
+    (f)))
+
+(defn- eight-day-delegation []
+  (let [lt (sign/gen-ed25519-kp)]
+    (at-second 1700000000
+      #(protocol/mint-new-certificate-map (.getPrivate lt) {:expires-in-seconds 691200}))))
+
+(deftest selects-the-certificate-and-its-wire-version
+  (let [version protocol-config/fiducial-version
+        packet (byte-array 1)]
+    (with-redefs [cert/check-cert-expiration (fn [bs & [opts]] [bs opts])]
+      (is (= [packet {:version version}]
+             (keys/check-cert-expiration {version packet :online-prv!! :unused}))))))
+
+(deftest expiration-relative-to-server-clock
+  (let [old (eight-day-delegation)]
+    (doseq [[now remaining] [[1700604800 "1d"] [1700691200 "0s"] [1700691201 "-1s"]]]
+      (testing remaining
+        (is (= {:now now :exp 1700691200 :expires-in remaining}
+               (at-second now #(keys/check-cert-expiration old))))))))
+
+(deftest first-install-and-weekly-rotation
+  (let [old (eight-day-delegation)
+        replacement {:new true}]
+    (with-redefs [core/cert (atom nil)
+                  keys/mint-certificate (constantly old)]
+      (let [{:keys [signals error]} (t/with-signals :trap (core/install-new-cert!))]
+        (is (nil? error))
+        (is (= [::core/cert-install] (mapv :id signals))))
+      (with-redefs [keys/mint-certificate (constantly replacement)]
+        (let [{:keys [signals error]} (at-second 1700604800
+                                        #(t/with-signals :trap (core/install-new-cert!)))]
+          (is (nil? error))
+          (is (identical? replacement @core/cert))
+          (is (= [::core/cert-exp ::core/cert-install] (mapv :id signals)))
+          (is (= "1d" (get-in signals [0 :data :expires-in]))))))))
+
+(deftest expiration-is-reported-even-if-replacement-fails
+  (let [old (eight-day-delegation)
+        failure (ex-info "mint failed" {})]
+    (with-redefs [core/cert (atom old)
+                  keys/mint-certificate (fn [_] (throw failure))]
+      (let [{:keys [signals error]} (at-second 1700604800
+                                      #(t/with-signals :trap (core/install-new-cert!)))]
+        (is (identical? failure error))
+        (is (identical? old @core/cert))
+        (is (= [::core/cert-exp] (mapv :id signals)))
+        (is (= {:now 1700604800 :exp 1700691200 :expires-in "1d"}
+               (:data (first signals))))))))
+
+(deftest unreadable-expiration-does-not-block-replacement
+  (doseq [old [{:online-prv!! :unused}
+               {protocol-config/fiducial-version (byte-array 1)}]]
+    (let [replacement {:new true}]
+      (with-redefs [core/cert (atom old)
+                    keys/mint-certificate (constantly replacement)]
+        (let [{:keys [signals error]} (t/with-signals :trap (core/install-new-cert!))]
+          (is (nil? error))
+          (is (identical? replacement @core/cert))
+          (is (= [::core/cert-exp-failed ::core/cert-install] (mapv :id signals)))
+          (is (= :warn (:level (first signals)))))))))

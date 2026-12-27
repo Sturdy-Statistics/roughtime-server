@@ -7,7 +7,12 @@
    ;;
    [roughtime-protocol.sign :as ed]
    [roughtime-protocol.cert :as cert]
+   [roughtime-protocol.config :as protocol-config]
+   [roughtime-protocol.endian :as endian]
    [roughtime-protocol.server :as server]
+   [roughtime-protocol.time :as time]
+   [roughtime-protocol.tlv :as tlv]
+   [roughtime-protocol.util :as util]
    ;;
    [roughtime-server.config :as config]
    ;;
@@ -98,9 +103,25 @@
              :msg "minted new certificate"})
     cert-map))
 
+(defn- legacy-expiration [certificate]
+  ;; Protocol 0.2.0 and 0.2.1 leave MAXT as bytes. Their fiducial version
+  ;; encodes Unix seconds. Remove this path once the versioned API is pinned.
+  (let [exp (-> certificate tlv/decode-rt-message (get "DELE")
+                tlv/decode-rt-message (get "MAXT") endian/uint64-le->bigint)
+        now (util/now-seconds)]
+    {:now now :exp exp :expires-in (time/format-duration (- exp now))}))
+
 (defn check-cert-expiration
-  [cert]
-  (cert/check-cert-expiration (:cert-bytes cert)))
+  "All delegations minted together share an expiry. Read the fiducial version."
+  [cert-map]
+  (let [version protocol-config/fiducial-version
+        certificate (get cert-map version)]
+    (when-not (bytes? certificate)
+      (throw (ex-info "Missing online certificate" {:version version})))
+    (try
+      (cert/check-cert-expiration certificate {:version version})
+      (catch clojure.lang.ArityException _
+        (legacy-expiration certificate)))))
 
 (defn make-secrets []
   (let [_    (ensure-longterm!)

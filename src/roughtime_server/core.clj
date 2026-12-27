@@ -86,11 +86,20 @@
 ;; TTL of 8 days, rotate every week (defined in schedules.clj)
 (def online-key-lifetime-secs (* 8 24 3600))
 
+(defn- log-cert-expiration! [old]
+  ;; Decode here so a diagnostic failure cannot prevent renewal.
+  (try
+    (let [expiration (check-cert-expiration old)]
+      (t/log! {:level :info :id ::cert-exp :data expiration}))
+    (catch Exception ex
+      (t/log! {:level :warn
+               :id ::cert-exp-failed
+               :msg "Could not read the previous online certificate's expiration"
+               :data {:exception (.getName (class ex))}}))))
+
 (defn install-new-cert! []
   (when-let [old @cert]
-    (t/log! {:level :info
-             :id ::cert-exp
-             :data (check-cert-expiration old)}))
+    (log-cert-expiration! old))
   (let [new (mint-certificate online-key-lifetime-secs)]
     (swap! cert (constantly new))
     (t/log! {:level :info
