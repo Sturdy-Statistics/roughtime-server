@@ -2,9 +2,21 @@
   (:require
    [clojure.core.async :as a]
    [taoensso.truss :refer [have]]
-   [taoensso.telemere :as t]))
+   [taoensso.telemere :as t])
+  (:import (java.util.concurrent.atomic LongAdder)))
 
 (set! *warn-on-reflection* true)
+
+(defn counters
+  "Cumulative counts for one server, independent of the timing queue."
+  []
+  (zipmap [:received :invalid-size :overload-dropped :rejected] (repeatedly #(LongAdder.))))
+
+(defn increment! [counters k]
+  (.increment ^LongAdder (get counters k)))
+
+(defn snapshot [counters]
+  (update-vals counters (fn [^LongAdder counter] (.sum counter))))
 
 (defn stats-loop [stats-ch]
   (a/go-loop [t-start  (System/currentTimeMillis)

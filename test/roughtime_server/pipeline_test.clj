@@ -7,6 +7,7 @@
             [roughtime-server.core :as core]
             [roughtime-server.schedules :as schedules]
             [roughtime-server.server-udp :as udp]
+            [roughtime-server.stats :as stats]
             [roughtime-server.worker :as worker]
             [taoensso.telemere :as t])
   (:import (java.net InetSocketAddress PortUnreachableException)
@@ -130,7 +131,7 @@
     (with-redefs [config/config (constantly opts)
                   core/respond respond
                   t/stop-handlers! (fn [])]
-      (let [requests (#'udp/make-request-channel)
+      (let [requests (#'udp/make-request-channel (stats/counters))
             server (assoc (receiver requests) :channel socket)
             stop! (core/launch-pipeline! server)
             submit! #(a/offer! requests (request %))]
@@ -163,7 +164,7 @@
                      (throw (PortUnreachableException.))
                      (do (.close this) (throw cause)))))]
     (with-redefs [config/config (constantly {:min-msg-size 1 :max-msg-size 2048})]
-      (#'udp/run-receiver! socket request-channel termination))
+      (#'udp/run-receiver! socket request-channel termination (stats/counters)))
     (is (= 2 @calls))
     (is (= {:stage :receiver :cause cause} (deref termination 0 ::timeout)))
     (is (not (.isOpen socket)))

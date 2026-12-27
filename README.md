@@ -221,6 +221,14 @@ When overloaded:
 - The request channel may drop requests (using `sliding-buffer`), and
 - The kernel socket buffer may drop packets
 
+The receiver counts each eviction from the sliding buffer as
+`:overload-dropped`. With core.async 1.8.741 the channel runs its transducer
+under the channel lock immediately before inserting the new item. At that
+point a full buffer means exactly one eviction. Checking before the put
+would race the batcher. When upgrading core.async, recheck this assumption
+and run the [receiver tests](test/roughtime_server/receiver_test.clj).
+Datagrams lost before the application reads them are outside these counts.
+
 #### Request size limits
 
 `--min-msg-size` and `--max-msg-size` count message bytes, excluding the
