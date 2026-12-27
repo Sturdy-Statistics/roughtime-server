@@ -463,6 +463,13 @@ The [EC2 deployment guide](DEPLOY.md) covers a mostly automated setup.
 
 If you require hardware binding, verify that the installed credential is bound to the host's TPM.
 
+## Future CLI work
+
+The server uses `babashka.cli`. Evaluate whether `clojure.tools.cli` could
+simplify argument parsing. Use the [configuration tests](test/roughtime_server/config_test.clj)
+to check the [systemd unit's keyword arguments](conf/roughtime.service) and
+ensure malformed options cannot trigger identity provisioning.
+
 ## License
 
 Apache License 2.0
