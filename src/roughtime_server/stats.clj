@@ -10,7 +10,9 @@
 (defn counters
   "Cumulative counts for one server, independent of the timing queue."
   []
-  (zipmap [:received :invalid-size :overload-dropped :rejected] (repeatedly #(LongAdder.))))
+  (zipmap [:received :invalid-size :overload-dropped :rejected
+           :response-failed :send-failed :sent :stats-dropped]
+          (repeatedly #(LongAdder.))))
 
 (defn increment! [counters k]
   (.increment ^LongAdder (get counters k)))

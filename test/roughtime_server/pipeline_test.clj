@@ -131,8 +131,9 @@
     (with-redefs [config/config (constantly opts)
                   core/respond respond
                   t/stop-handlers! (fn [])]
-      (let [requests (#'udp/make-request-channel (stats/counters))
-            server (assoc (receiver requests) :channel socket)
+      (let [counters (stats/counters)
+            requests (#'udp/make-request-channel counters)
+            server (assoc (receiver requests) :channel socket :counters counters)
             stop! (core/launch-pipeline! server)
             submit! #(a/offer! requests (request %))]
         (try
@@ -149,6 +150,10 @@
           (is (submit! 257))
           (is (deref recovered 3000 false))
           (is (not (realized? (:termination server))))
+          (stop!)
+          (let [{:keys [sent overload-dropped]} (stats/snapshot counters)]
+            (is (= 257 (+ sent overload-dropped)))
+            (is (pos? overload-dropped)))
           (finally
             (deliver resume true)
             (stop!)))))))

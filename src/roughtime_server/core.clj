@@ -17,6 +17,7 @@
    [roughtime-server.batcher    :as batcher]
    [roughtime-server.worker     :as worker]
    [roughtime-server.sender     :as sender]
+   [roughtime-server.stats      :as stats]
    [roughtime-server.schedules  :as sch]
    [roughtime-server.supervision :as supervision]
    ;;
@@ -249,7 +250,8 @@
   The server's :termination promise receives the first failed stage or nil
   when shutdown was requested."
   [{:keys [channel request-channel termination] :as server-map}]
-  (let [batches (batcher/run-batcher! {:request-channel request-channel
+  (let [counters (or (:counters server-map) (stats/counters))
+        batches (batcher/run-batcher! {:request-channel request-channel
                                        :max-batch (config/max-batch-size)
                                        :flush-ms (config/flush-ms)
                                        :termination termination})
@@ -259,6 +261,7 @@
                                          :termination termination})
         sender-done (sender/run-sender! {:response-channel (:response-channel workers)
                                          :datagram-channel channel
+                                         :counters counters
                                          :termination termination})
         shutdown (delay
                    ;; Mark intentional shutdown before closing any channel.

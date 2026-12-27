@@ -19,25 +19,26 @@
            :limit [[1 1000]]
            :msg "Dropped a UDP reply after a send failure"
            :data {:exception (.getName (class ex))}})
-  false)
+  :send-failed)
 
 (defn- send-one!
-  "Return truthy only if the socket accepted the reply."
-  [^DatagramChannel datagram-channel
-   ^InetSocketAddress dest
-   ^long request-length
-   ^bytes response-bytes]
-  (when (and
-         (bytes? response-bytes)
-         ;; RoughTime response MUST NOT exceed request length
-         (<= (alength response-bytes) request-length))
+  "Distinguish an invalid reply from a failed attempt to send it."
+  [^DatagramChannel datagram-channel {:keys [src request-length response-bytes]} counters]
+  (if (and (bytes? response-bytes)
+           ;; RoughTime response MUST NOT exceed request length
+           (<= (alength ^bytes response-bytes) request-length))
     (try
-      (pos? (.send datagram-channel (ByteBuffer/wrap response-bytes) dest))
+      (if (pos? (.send datagram-channel (ByteBuffer/wrap response-bytes) ^InetSocketAddress src))
+        :sent
+        :send-failed)
       ;; A closed socket affects every destination. Let the sender exit.
-      (catch ClosedChannelException ex (throw ex))
+      (catch ClosedChannelException ex
+        (stats/increment! counters :send-failed)
+        (throw ex))
       (catch IOException ex (send-failed! ex))
       (catch IllegalArgumentException ex (send-failed! ex))
-      (catch SecurityException ex (send-failed! ex)))))
+      (catch SecurityException ex (send-failed! ex)))
+    :response-failed))
 
 (defn- send-stats!
   [stats-ch request send-start-ns send-end-ns]
@@ -59,13 +60,16 @@
       :total             (- send-end-ns received-ns)})))
 
 (defn- send-batches!
-  [{:keys [response-channel datagram-channel stats-channel]}]
+  [{:keys [response-channel datagram-channel stats-channel counters]}]
   (loop []
     (when-let [batch (a/<!! response-channel)]
-      (doseq [{:keys [src request-length response-bytes] :as req} batch]
-        (let [send-start-ns (System/nanoTime)]
-          (when (send-one! datagram-channel src request-length response-bytes)
-            (send-stats! stats-channel req send-start-ns (System/nanoTime)))))
+      (doseq [req batch]
+        (let [start (System/nanoTime)
+              outcome (send-one! datagram-channel req counters)
+              end (System/nanoTime)]
+          (stats/increment! counters outcome)
+          (when (and (= :sent outcome) (not (send-stats! stats-channel req start end)))
+            (stats/increment! counters :stats-dropped))))
       (recur))))
 
 (defn- run-sender-loop! [{:keys [termination stats-channel] :as opts}]
