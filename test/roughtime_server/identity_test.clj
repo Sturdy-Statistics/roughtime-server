@@ -74,3 +74,16 @@
           (is (thrown? clojure.lang.ExceptionInfo (#'core/init-bailey!)))
           (is (not @initialized?))
           (is (not (fs/exists? (config/tpm-password-path)))))))))
+
+(deftest refuse-to-replace-either-half-of-the-backup-keypair
+  ;; Cleanup removes the offline copy from the host. The public resource
+  ;; left in the build checkout must still prevent accidental regeneration.
+  (doseq [existing ["tempel_server_keys/backup_pub.key" "OFFLINE_backup_keychain.enc"]]
+    (fs/with-temp-dir [dir]
+      (fs/create-dirs (fs/path dir "tempel_server_keys"))
+      (spit (str (fs/path dir existing)) "existing")
+      (let [calls (atom 0)]
+        (with-redefs [bailey/generate-backup-keys! (fn [_] (swap! calls inc))]
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (keys/make-backup-key {:secrets-dir dir :resources-dir dir})))
+          (is (zero? @calls)))))))
