@@ -21,6 +21,17 @@
       #(keys/with-validity
          (protocol/mint-new-certificate-map (.getPrivate lt) {:expires-in-seconds 691200})))))
 
+(deftest prefer-the-protocol-signing-window
+  (let [certs (eight-day-delegation)
+        window [1700000000000000 1700691200000000]
+        shorter (update window 1 dec)]
+    (testing "A stricter protocol deadline must not be extended by decoding the wire times"
+      (let [supplied (assoc certs :validity-micros shorter)]
+        (is (= shorter (:validity-micros (keys/with-validity supplied))))))
+    (testing "Protocol 0.2.1 supplies only the encoded delegations"
+      (let [legacy (dissoc certs :validity-micros)]
+        (is (= window (:validity-micros (keys/with-validity legacy))))))))
+
 (deftest srv-bound-to-verified-long-term-identity
   (let [lt (sign/gen-ed25519-kp)
         raw (sign/public-key->raw-pub32 (.getPublic lt))

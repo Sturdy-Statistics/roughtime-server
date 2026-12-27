@@ -85,17 +85,18 @@
   (-> certificate tlv/decode-rt-message (get "DELE") tlv/decode-rt-message))
 
 (defn with-validity
-  "Cache the common signing window of a freshly minted certificate map.
-  Google and MJD preserve microseconds. Modern IETF drafts use whole seconds."
+  "Keep the protocol's signing window. Reconstruct it for protocol 0.2.1."
   [cert-map]
-  (let [google (delegation (get cert-map 0))
-        ietf (delegation (get cert-map protocol-config/fiducial-version))
-        micros (fn [dele tag] (long (endian/uint64-le->bigint (get dele tag))))
-        start (max (micros google "MINT") (* 1000000 (micros ietf "MINT")))
-        end (min (micros google "MAXT") (* 1000000 (micros ietf "MAXT")))]
-    (when-not (< start end)
-      (throw (ex-info "No common online certificate validity interval" {})))
-    (assoc cert-map :validity-micros [start end])))
+  (if (contains? cert-map :validity-micros)
+    cert-map
+    (let [google (delegation (get cert-map 0))
+          ietf (delegation (get cert-map protocol-config/fiducial-version))
+          micros (fn [dele tag] (long (endian/uint64-le->bigint (get dele tag))))
+          start (max (micros google "MINT") (* 1000000 (micros ietf "MINT")))
+          end (min (micros google "MAXT") (* 1000000 (micros ietf "MAXT")))]
+      (when-not (< start end)
+        (throw (ex-info "No common online certificate validity interval" {})))
+      (assoc cert-map :validity-micros [start end]))))
 
 (defn mint-verified-certificate
   "Bind both the delegation and the SRV selector to the configured long-term key."
