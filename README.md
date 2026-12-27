@@ -185,7 +185,10 @@ Shutdown flows naturally downstream:
 2. `request-channel` closes
 3. Batcher flushes and closes `batch-channel`
 4. Workers drain and close `response-channel`
-5. Sender drains and exits
+5. Sender exits when it drains `response-channel` or encounters the closed socket
+
+The receiver and sender share the socket. Closing it first means replies still
+in the pipeline at shutdown can be lost.
 
 ## Performance Notes
 
@@ -238,9 +241,13 @@ The server manages over-capacity through a combination of blocking and load-shed
 1. **Back-pressure:** When the sender cannot keep up, the `response-channel` fills, blocking the Workers.  This propagates back to the Batcher.
 2. **Load Shedding:** The `request-channel` uses a **sliding buffer**.  Once the downstream stages are blocked and the buffer is full, the server shed loads by dropping the oldest uncalculated requests, ensuring the server remains responsive and processes the most recent traffic possible.
 
-The sender offers timing samples to a separate queue (`stats-queue-depth`,
-default 1,024). If the queue is full or closed, the sender drops the new
-sample and continues sending replies.
+If a UDP send fails for one destination, the sender skips that reply without
+retrying and continues with the rest of the batch. It logs at most one warning
+per second for these errors.
+
+Only replies accepted by the socket produce timing samples. The sender offers
+them to a separate queue (`stats-queue-depth`, default 1,024). If the queue is
+full or closed, the sender drops the new sample and continues sending replies.
 
 ---
 

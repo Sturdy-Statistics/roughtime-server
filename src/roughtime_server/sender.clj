@@ -2,15 +2,26 @@
   (:require
    [clojure.core.async :as a]
    [roughtime-server.config :as config]
-   [roughtime-server.stats :as stats])
+   [roughtime-server.stats :as stats]
+   [taoensso.telemere :as t])
   (:import
-   (java.nio ByteBuffer)
+   (java.io IOException)
    (java.net InetSocketAddress)
-   (java.nio.channels DatagramChannel)))
+   (java.nio ByteBuffer)
+   (java.nio.channels ClosedChannelException DatagramChannel)))
 
 (set! *warn-on-reflection* true)
 
+(defn- send-failed! [ex]
+  (t/log! {:level :warn
+           :id ::send-failed
+           :limit [[1 1000]]
+           :msg "Dropped a UDP reply after a send failure"
+           :data {:exception (.getName (class ex))}})
+  false)
+
 (defn- send-one!
+  "Return truthy only if the socket accepted the reply."
   [^DatagramChannel datagram-channel
    ^InetSocketAddress dest
    ^bytes request-bytes
@@ -20,9 +31,13 @@
          ;; RoughTime response MUST NOT exceed request length
          (<= (alength response-bytes)
              (alength request-bytes)))
-    (.send datagram-channel
-           (ByteBuffer/wrap response-bytes)
-           dest)))
+    (try
+      (pos? (.send datagram-channel (ByteBuffer/wrap response-bytes) dest))
+      ;; A closed socket affects every destination. Let the sender exit.
+      (catch ClosedChannelException ex (throw ex))
+      (catch IOException ex (send-failed! ex))
+      (catch IllegalArgumentException ex (send-failed! ex))
+      (catch SecurityException ex (send-failed! ex)))))
 
 (defn- send-stats!
   [stats-ch request send-start-ns dt-send]
@@ -44,22 +59,19 @@
       :snd-queue    (- send-start-ns response-queued-ns)})))
 
 (defn- run-sender-loop!
-  [{:keys [response-channel
-           datagram-channel
-           stats-channel]}]
-  (loop []
-    ;; nil value: response channel closed → done
-    (when-let [v (a/<!! response-channel)]
-      ;; got a response batch → loop over responses and send
-      (let [send-start-ns (System/nanoTime)]
-       (doseq [req v]
-         (let [t0 (System/nanoTime)
-               {:keys [src response-bytes request-bytes]} req]
-           (send-one! datagram-channel src request-bytes response-bytes)
-           (send-stats! stats-channel req send-start-ns (- (System/nanoTime) t0)))))
-
-      (recur)))
-  (a/close! stats-channel))
+  [{:keys [response-channel datagram-channel stats-channel]}]
+  (try
+    (loop []
+      (when-let [batch (a/<!! response-channel)]
+        (let [send-start-ns (System/nanoTime)]
+          (doseq [{:keys [src request-bytes response-bytes] :as req} batch]
+            (let [t0 (System/nanoTime)]
+              (when (send-one! datagram-channel src request-bytes response-bytes)
+                (send-stats! stats-channel req send-start-ns (- (System/nanoTime) t0))))))
+        (recur)))
+    (catch ClosedChannelException _ nil)
+    (finally
+      (a/close! stats-channel))))
 
 (defn run-sender!
   "start a background thread which reads responses from `response-channel`

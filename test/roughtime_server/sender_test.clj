@@ -1,10 +1,10 @@
 (ns roughtime-server.sender-test
   (:require [clojure.core.async :as a]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [roughtime-server.sender :as sender])
-  (:import (java.net InetSocketAddress)
+  (:import (java.net InetSocketAddress SocketException)
            (java.nio ByteBuffer)
-           (java.nio.channels DatagramChannel)
+           (java.nio.channels ClosedChannelException DatagramChannel UnresolvedAddressException)
            (java.nio.channels.spi SelectorProvider)))
 
 (defn- reply [id]
@@ -25,6 +25,10 @@
                                 :datagram-channel udp
                                 :stats-channel stats-ch})))
 
+(defn- check-stats [stats-ch expected-count]
+  (is (= expected-count (count (take-while some? (repeatedly #(a/poll! stats-ch))))))
+  (is (= [nil stats-ch] (a/alts!! [stats-ch] :default ::still-open))))
+
 (deftest stalled-stats-collector
   (let [stats-ch (a/chan 1024)
         ;; Exceed both the stats buffer and core.async's pending put limit.
@@ -38,8 +42,49 @@
       (is (= :done (deref sender 5000 :timeout)))
       (is (= 2305 (count @sent)))
       (is (= 2 (peek @sent)))
-      (is (= 1024 (count (take-while some? (repeatedly #(a/poll! stats-ch))))))
-      (is (= [nil stats-ch] (a/alts!! [stats-ch] :default ::still-open)))
+      (check-stats stats-ch 1024)
       (finally
         (a/close! stats-ch)
         (future-cancel sender)))))
+
+(deftest recoverable-send-failures
+  (doseq [ex [(SocketException. "send failed")
+              (UnresolvedAddressException.)
+              (SecurityException. "destination denied")]]
+    (testing (.getName (class ex))
+      (let [stats-ch (a/chan 3)
+            attempts (atom [])]
+        (run-sender! [[(reply 1) (reply 2)] [(reply 3)]] stats-ch
+                     (fn [id]
+                       (swap! attempts conj id)
+                       (if (= id 1) (throw ex) 1)))
+        (is (= [1 2 3] @attempts))
+        (check-stats stats-ch 2)))))
+
+(deftest only-sample-sent-replies
+  (let [stats-ch (a/chan 3)
+        oversized (assoc (reply 1) :response-bytes (byte-array [1 1]))
+        attempts (atom [])]
+    (run-sender! [[oversized (reply 2) (reply 3)]] stats-ch
+                 (fn [id]
+                   (swap! attempts conj id)
+                   (if (= id 2) 0 1)))
+    (is (= [2 3] @attempts))
+    (check-stats stats-ch 1)))
+
+(deftest closed-socket-stops-the-sender
+  (let [stats-ch (a/chan 2)
+        attempts (atom [])]
+    (run-sender! [[(reply 1) (reply 2)]] stats-ch
+                 (fn [id]
+                   (swap! attempts conj id)
+                   (throw (ClosedChannelException.))))
+    (is (= [1] @attempts))
+    (check-stats stats-ch 0)))
+
+(deftest unexpected-failures-remain-visible
+  (let [stats-ch (a/chan 1)]
+    (is (thrown? IllegalStateException
+                 (run-sender! [[(reply 1)]] stats-ch
+                              (fn [_] (throw (IllegalStateException.))))))
+    (check-stats stats-ch 0)))
