@@ -12,6 +12,7 @@
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
             [roughtime-server.keys :as keys]
+            [roughtime-server.stats :as stats]
             [roughtime-server.worker :as worker]
             [taoensso.telemere :as t])
   (:import (java.net InetSocketAddress)))
@@ -111,3 +112,36 @@
           (is (empty? signals) "An unmatched selector is a silent drop")))
       (reset! core/cert (mint))
       (is (= [false true] (mapv bytes? (core/respond [unknown matching])))))))
+
+(deftest rejected-requests-and-response-failures
+  (let [lt (sign/gen-ed25519-kp)
+        public (sign/public-key->raw-pub32 (.getPublic lt))
+        cert (keys/mint-verified-certificate (.getPrivate lt) (u/bytes->b64 public) 3600)
+        google (request/make-request {:ver [0]})
+        early (request/make-request {:ver [0x80000002]})
+        valid (request/make-request {:ver [0x8000000c] :public-key public})
+        foreign (request/make-request {:ver [0x8000000c] :public-key (byte-array 32)})
+        junk (byte-array 1024)
+        check (fn [packets expected rejected failed]
+                (let [counters (stats/counters)
+                      replies (core/respond packets counters)]
+                  (is (= expected (mapv bytes? replies)))
+                  (is (= [rejected failed]
+                         ((juxt :rejected :response-failed) (stats/snapshot counters))))))]
+    (with-redefs [core/cert (atom cert)
+                  config/config (constantly (config/parse! []))]
+      (t/with-min-level :fatal
+        (do
+          (check [early] [true] 0 0)
+          (check [junk] [false] 1 0)
+          (check [foreign] [false] 1 0)
+          (check [early junk foreign google] [false false false true] 3 0)
+          ;; One signing error affects two requests. The foreign selector
+          ;; in that same group would never have been signed.
+          (swap! core/cert dissoc 0x8000000c)
+          (check [valid] [false] 0 1)
+          (check [valid foreign early junk google valid]
+                 [false false false false true false] 3 2)
+          (reset! core/cert (assoc cert :validity-micros [0 1]))
+          (check [google] [false] 0 1)
+          (check [google google] [false false] 0 2))))))

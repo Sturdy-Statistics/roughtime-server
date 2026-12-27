@@ -17,6 +17,10 @@
 (defn increment! [counters k]
   (.increment ^LongAdder (get counters k)))
 
+(defn add! [counters k n]
+  (when (pos? n)
+    (.add ^LongAdder (get counters k) n)))
+
 (defn snapshot [counters]
   (update-vals counters (fn [^LongAdder counter] (.sum counter))))
 

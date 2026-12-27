@@ -66,7 +66,7 @@
         {:keys [request-channel termination] :as server} (recording-receiver events)]
     ;; Two requests fill a batch. Only closing intake can flush the third in time.
     (doseq [port [1 2 3]] (a/>!! request-channel (request port)))
-    (with-redefs [core/respond identity
+    (with-redefs [core/respond (fn [batch _] batch)
                   config/max-batch-size (constantly 2)
                   config/flush-ms (constantly 60000)]
       (with-pipeline server (fn [stop!] (stop!))))
@@ -80,7 +80,7 @@
         resume (promise)
         draining (promise)
         deadline (a/chan)]
-    (with-redefs [core/respond (fn [batch] (deliver started true) @resume batch)]
+    (with-redefs [core/respond (fn [batch _] (deliver started true) @resume batch)]
       (with-pipeline server
         (fn [stop!]
           (try
@@ -125,7 +125,7 @@
                        nil)
                      1)))
         ;; One send is blocked and 64 batches fit in the response queue.
-        respond (fn [_]
+        respond (fn [_ _]
                   (when (= 66 (swap! processed inc)) (deliver backlog true))
                   [(byte-array 1)])]
     (with-redefs [config/config (constantly opts)
@@ -187,7 +187,7 @@
   (doseq [cause [(IllegalStateException. "worker failed")
                  (AssertionError. "worker invariant failed")]]
     (let [{:keys [termination request-channel] :as server} (receiver)]
-      (with-redefs [core/respond (fn [_] (throw cause))]
+      (with-redefs [core/respond (fn [_ _] (throw cause))]
         (with-pipeline server
           (fn [_]
             (a/>!! request-channel {:request-bytes (byte-array 1)})
@@ -218,7 +218,7 @@
         cause (ClosedChannelException.)
         socket (proxy [DatagramChannel] [(SelectorProvider/provider)]
                  (send [_ _] (throw cause)))]
-    (with-redefs [core/respond identity]
+    (with-redefs [core/respond (fn [batch _] batch)]
       (with-pipeline (assoc server :channel socket)
         (fn [_]
           (a/>!! request-channel {:request-bytes (byte-array 1)})

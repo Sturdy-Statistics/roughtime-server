@@ -155,33 +155,28 @@
 (defn- message-limits []
   {:min-size-bytes (config/min-msg-size) :max-size-bytes (config/max-msg-size)})
 
-;; Protocol 0.2.1 lacks the packet floor, message ceiling and SRV check.
-;; The updated protocol applies all three in its normal request parser and responder.
-(defn- legacy-selected? [^bytes packet expected opts]
+;; Protocol 0.2.1 needs the extra selection pass. With the updated protocol
+;; we only need it to distinguish a rejected input from a signing failure
+;; when the responder reports an error.
+(defn- eligible? [^bytes packet expected opts batch?]
   (try
     (let [{:keys [version message message-len]} (request/parse-request packet opts)
           requested (get message "SRV")]
       (and (>= (alength packet) config/min-packet-size)
            (<= message-len (:max-size-bytes opts))
+           (not (and batch? (contains? #{0x80000001 0x80000002} version)))
            (or (< version 0x8000000a) (nil? requested) (util/bytes= expected requested))))
     (catch clojure.lang.ExceptionInfo _ false)))
 
-(defn respond-single
-  "make a closure around s/respond which is a single-arg function of the
-  request-packet"
-  ^bytes [^bytes request-packet]
-  (try
-    (with-signing-certificate
-      (fn [current]
-        (let [limits (message-limits)]
-          (when (or (not (::keys/legacy-srv? current))
-                    (legacy-selected? request-packet (:srv current) limits))
-            (s/respond (assoc limits :request-bytes request-packet :cert-map current))))))
-    (catch Exception ex
-      (t/log! {:level :error
-               :id ::respond
-               :error ex})
-      nil)))
+(defn- single-reply [packet current opts]
+  (when (or (not (::keys/legacy-srv? current))
+            (eligible? packet (:srv current) opts false))
+    (try
+      (s/respond (assoc opts :request-bytes packet :cert-map current))
+      (catch clojure.lang.ExceptionInfo ex
+        ;; Validation and response generation can both throw ExceptionInfo.
+        (when (eligible? packet (:srv current) opts false)
+          (throw ex))))))
 
 (defn- log-batch-error [version ex]
   (t/log! {:level :error
@@ -190,43 +185,73 @@
            :data {:version version :exception (.getName (class ex))}}))
 
 (defn- legacy-batch [packets current opts]
-  ;; Keep the original slots even when only one request remains. The
-  ;; original batch policy (including drafts 01 and 02) still applies.
+  ;; Protocol 0.2.1 silently swallows per-version failures. Select only
+  ;; eligible inputs, so any remaining nil from the responder is a failure.
   (let [slots (vec (keep-indexed (fn [i packet]
-                                   (when (legacy-selected? packet (:srv current) opts)
-                                     i))
+                                   (when (eligible? packet (:srv current) opts true) i))
                                  packets))
-        n (count packets)]
-    (cond
-      (= n (count slots)) (s/batch-respond packets current opts)
-      (empty? slots) (vec (repeat n nil))
-      :else (let [replies (s/batch-respond (mapv (vec packets) slots) current opts)]
-              (reduce-kv (fn [out i pos] (assoc out pos (replies i)))
-                         (vec (repeat n nil)) slots)))))
+        n (count packets)
+        replies (cond
+                  (= n (count slots)) (s/batch-respond packets current opts)
+                  (empty? slots) (vec (repeat n nil))
+                  :else (let [selected (s/batch-respond (mapv (vec packets) slots) current opts)]
+                          (reduce-kv (fn [out i pos] (assoc out pos (selected i)))
+                                     (vec (repeat n nil)) slots)))]
+    [replies (- n (count slots))]))
 
-(defn respond-batch
-  "make a closure around s/batch-respond which is a single-arg function of the
-  batch of request-packets"
-  [request-batch]
-  (or (try
-        (with-signing-certificate
-          (fn [current]
-            (let [respond (if (::keys/legacy-srv? current) legacy-batch s/batch-respond)]
-              (respond request-batch current (assoc (message-limits) :on-batch-error log-batch-error)))))
-        (catch Exception ex
-          (t/log! {:level :error :id ::batch-respond :error ex})
-          nil))
-      ;; Preserve one slot per request on expiry or malformed input.
-      (vec (repeat (count request-batch) nil))))
+(defn- batch-result
+  "Return [replies rejection-count]. Omit the count when every missing
+  reply is a rejection, the common case with the current protocol."
+  [packets current opts]
+  (if (::keys/legacy-srv? current)
+    (legacy-batch packets current opts)
+    (let [failed? (volatile! false)
+          on-error (fn [v ex] (vreset! failed? true) (log-batch-error v ex))
+          replies (s/batch-respond packets current (assoc opts :on-batch-error on-error))
+          ;; A failed version can also contain rejected selectors. Recheck
+          ;; only unanswered slots, and only after a group error.
+          rejected (when @failed?
+                     (reduce-kv (fn [n i reply]
+                                  (if (or reply (eligible? (nth packets i) (:srv current) opts true))
+                                    n
+                                    (inc n)))
+                                0 replies))]
+      [replies rejected])))
+
+(defn- generate-replies
+  "Return one slot per input. Count outcomes only after the certificate
+  validity check has accepted the completed batch."
+  [packets counters batch?]
+  (let [[replies rejected]
+        (try
+          (with-signing-certificate
+            (fn [current]
+              (let [opts (message-limits)]
+                (if batch?
+                  (batch-result packets current opts)
+                  [[(single-reply (first packets) current opts)] nil]))))
+          (catch Exception ex
+            (t/log! {:level :error :id (if batch? ::batch-respond ::respond) :error ex})
+            nil))]
+    (when counters
+      (if replies
+        (let [missing (reduce (fn [n reply] (if reply n (inc n))) 0 replies)
+              rejected (or rejected missing)]
+          (stats/add! counters :rejected rejected)
+          (stats/add! counters :response-failed (- missing rejected)))
+        (stats/add! counters :response-failed (count packets))))
+    (or replies (vec (repeat (count packets) nil)))))
+
+(defn respond-single ^bytes [packet]
+  (first (generate-replies [packet] nil false)))
+
+(defn respond-batch [packets]
+  (generate-replies packets nil true))
 
 (defn respond
-  [request-batch]
-
-  (if (= 1 (count request-batch))
-    ;; for single responses, we support versions 1 & 2
-    [(respond-single (first request-batch))]
-    ;; batched responses are faster if we have more than 1 request
-    (respond-batch request-batch)))
+  ([packets] (respond packets nil))
+  ([packets counters]
+   (generate-replies packets counters (not= 1 (count packets)))))
 
 (defn- stop-pipeline! [server-map worker-map sender-done]
   (t/log! {:level :info :id ::shutdown :msg "Stopping UDP server..."})
@@ -256,7 +281,7 @@
                                        :flush-ms (config/flush-ms)
                                        :termination termination})
         workers (worker/launch-workers! {:batch-channel batches
-                                         :respond-fn respond
+                                         :respond-fn #(respond % counters)
                                          :num-workers (config/num-workers)
                                          :termination termination})
         sender-done (sender/run-sender! {:response-channel (:response-channel workers)
