@@ -46,11 +46,68 @@
   (let [identity (read-identity stage expected-key)]
     (with-password stage #(verify-identity! identity % expected-key))))
 
+(def ^:private output-names
+  ["backup_pub.key" "longterm.pub" "longterm.prv.bytes" "bailey-keychain.encrypted"])
+
+(defn- unlock-offline [dir identity admin-password]
+  (let [offline (sfs/slurp-bytes (input dir "OFFLINE_backup_keychain.enc"))
+        backup (or (tempel/keychain-decrypt offline {:password admin-password})
+                   (fail! "Check the admin password and offline backup keychain"))
+        public (tempel/keychain-thaw-public (tempel/keychain-freeze-public backup))]
+    (when-not (= public (:backup-pub identity))
+      (fail! "The backup public key does not match the offline keychain"))
+    (or (tempel/keychain-decrypt (:encrypted-keychain identity) {:backup-key backup})
+        (fail! "The offline key cannot unlock this Bailey keychain"))))
+
+(defn recover-offline!
+  "Recover into a private staging directory containing a separately supplied
+  password.bytes. Never change the original backup or copy the offline key."
+  [dir stage expected-key admin-password]
+  (when-not (and (fs/directory? stage {:nofollow-links true})
+                 (= "rwx------" (fs/posix->str (fs/posix-file-permissions stage))))
+    (fail! "Create a private staging directory with permissions 0700"))
+  (doseq [file output-names]
+    (when (fs/exists? (fs/path stage file) {:nofollow-links true})
+      (fail! (str "Refusing to overwrite " file))))
+  (with-password stage
+    (fn [password]
+      (let [identity (read-identity dir expected-key)
+            kc (unlock-offline dir identity admin-password)
+            ;; Use Bailey's keychain format, retaining the original recovery
+            ;; recipient and every key needed to read existing ciphertext.
+            updated (tempel/keychain-encrypt kc {:password password
+                                                 :backup-key (:backup-pub identity)
+                                                 :pbkdf-nwf :ref-1000-msecs})]
+        (fs/with-temp-dir [pending {:dir stage}]
+          (doseq [file ["backup_pub.key" "longterm.pub" "longterm.prv.bytes"]]
+            (fs/copy (input dir file) (fs/path pending file)))
+          (sfs/spit-bytes! (fs/path pending "bailey-keychain.encrypted")
+                           updated {:perms "rw-------"})
+          ;; Check the actual bytes before publishing any of them. Hard links
+          ;; prevent collisions from replacing files in a concurrent restore.
+          (verify-identity! (read-identity pending expected-key) password expected-key)
+          (doseq [file output-names]
+            (fs/create-link (fs/path stage file) (fs/path pending file))))))))
+
+(defn- read-admin-password []
+  ;; Same input conventions as Bailey provisioning. Never put a password
+  ;; in command arguments, which are visible in process listings.
+  (or (some-> (System/getenv "TEMPEL_ADMIN_PASSWORD") .toCharArray)
+      (when-let [console (System/console)]
+        (.readPassword console "Admin backup password: " (object-array 0)))
+      (fail! "Use an interactive terminal to enter the admin backup password")))
+
 (defn -main [& args]
   (try
     (case [(first args) (count args)]
       ["verify" 3] (apply verify! (rest args))
-      (fail! "Usage: clojure -M:recovery verify STAGE EXPECTED_PUBKEY"))
+      ["recover-offline" 4]
+      (let [[_ dir stage expected-key] args
+            ^chars admin-password (read-admin-password)]
+        (try (recover-offline! dir stage expected-key admin-password)
+             (finally (java.util.Arrays/fill admin-password (char 0)))))
+      (fail! (str "Usage: clojure -M:recovery verify STAGE EXPECTED_PUBKEY\n"
+                  "       clojure -M:recovery recover-offline BACKUP STAGE EXPECTED_PUBKEY")))
     (println "Verified the original Roughtime signing identity.")
     (catch Exception ex
       ;; Never print secret arguments or data carried by a library exception.

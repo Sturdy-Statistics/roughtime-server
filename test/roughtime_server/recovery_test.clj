@@ -49,3 +49,33 @@
           (fs/delete kc)
           (is (thrown-with-msg? Exception #"bailey-keychain" (recovery/verify! dir pin)))
           (is (not (fs/exists? kc))))))))
+
+(deftest offline-recovery-preserves-the-source-and-its-recovery-key
+  (fs/with-temp-dir [dir]
+    (let [{:keys [pin backup]} (stage! dir)
+          kc-file "bailey-keychain.encrypted"
+          encrypted (sfs/slurp-bytes (fs/path dir kc-file))
+          pub-path (fs/path dir "backup_pub.key")
+          original-pub (sfs/slurp-bytes pub-path)
+          stage (fs/create-dir (fs/path dir "stage") {:posix-file-permissions "rwx------"})
+          admin (str (random-uuid))
+          restore! #(recovery/recover-offline! dir stage pin (.toCharArray ^String %))]
+      (fs/delete (fs/path dir "password.bytes"))
+      (sfs/spit-bytes! (fs/path dir "OFFLINE_backup_keychain.enc")
+                       (tempel/keychain-encrypt backup {:password admin}))
+      (is (thrown-with-msg? Exception #"password.bytes" (restore! admin)))
+      (is (empty? (fs/list-dir stage)))
+      (sfs/spit-bytes! (fs/path stage "password.bytes") (byte-array 32 (byte 7)))
+      (is (thrown-with-msg? Exception #"admin password" (restore! "incorrect")))
+      (sfs/spit-bytes! pub-path (tempel/keychain-freeze-public (tempel/keychain {})))
+      (is (thrown-with-msg? Exception #"backup public key" (restore! admin)))
+      (is (= ["password.bytes"] (mapv fs/file-name (fs/list-dir stage))))
+      (sfs/spit-bytes! pub-path original-pub)
+      (restore! admin)
+      (is (recovery/verify! stage pin))
+      (is (thrown-with-msg? Exception #"overwrite" (restore! admin)))
+      (is (java.util.Arrays/equals ^bytes encrypted ^bytes (sfs/slurp-bytes (fs/path dir kc-file))))
+      (is (not (fs/exists? (fs/path stage "OFFLINE_backup_keychain.enc"))))
+      (let [updated (sfs/slurp-bytes (fs/path stage kc-file))]
+        (is (nil? (tempel/keychain-decrypt updated {:password (byte-array 32 (byte 42))})))
+        (is (some? (tempel/keychain-decrypt updated {:backup-key backup})))))))
