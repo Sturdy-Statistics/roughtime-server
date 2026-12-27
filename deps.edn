@@ -3,7 +3,7 @@
         org.clojure/core.async    {:mvn/version "1.8.741"}
         com.taoensso/truss        {:mvn/version "2.2.0"}
         com.taoensso/telemere     {:mvn/version "1.2.1"}
-        ;;com.taoensso/tempel       {:mvn/version "1.1.0"}
+        com.taoensso/tempel       {:mvn/version "1.1.0"}
         org.babashka/cli          {:mvn/version "0.8.66"}
         babashka/fs               {:mvn/version "0.5.27"}
         com.sturdystats/sturdy-fs {:mvn/version "0.1.10"}
@@ -18,6 +18,9 @@
            :interop
            {:extra-paths ["test"]
             :main-opts ["-m" "roughtime-server.interop"]}
+
+           :recovery
+           {:main-opts ["-m" "roughtime-server.recovery"]}
 
            :local-protocol
            {:override-deps {com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}}

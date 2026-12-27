@@ -96,20 +96,26 @@
       (throw (ex-info "No common online certificate validity interval" {})))
     (assoc cert-map :validity-micros [start end])))
 
-(defn mint-certificate
-  [expires-in-seconds]
-  (let [lt!! (read-longterm!!)
-        pub (-> (read-longterm-public-key) :b64 util/b64->bytes ed/raw-pub32->public-key)
+(defn mint-verified-certificate
+  "Prove that the signing key can delegate under the expected public key."
+  [lt!! expected-public-key expires-in-seconds]
+  (let [pub (-> expected-public-key util/b64->bytes ed/raw-pub32->public-key)
         version protocol-config/fiducial-version
         cert-map (server/mint-new-certificate-map
                   lt!!
                   {:expires-in-seconds expires-in-seconds})]
     (when-not (cert/verify-cert? (get cert-map version) pub {:version version})
       (throw (ex-info "Long-term signing key does not match longterm.pub" {})))
+    (with-validity cert-map)))
+
+(defn mint-certificate [expires-in-seconds]
+  (let [cert-map (mint-verified-certificate (read-longterm!!)
+                                            (:b64 (read-longterm-public-key))
+                                            expires-in-seconds)]
     (t/log! {:level :info
              :id ::new-certificate
              :msg "minted new certificate"})
-    (with-validity cert-map)))
+    cert-map))
 
 (defn- legacy-expiration [certificate]
   ;; Protocol 0.2.0 and 0.2.1 leave MAXT as bytes. Their fiducial version
