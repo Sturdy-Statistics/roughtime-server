@@ -43,8 +43,8 @@
         ^bytes      pkcs8!!  (ed/private-key->pkcs8 lt-prv!!)]
    (try
      (let [^bytes lt-e (bailey/encrypt pkcs8!!)]
-       (sfs/spit-bytes! path lt-e {:atomic? true})
-       (sfs/chmod-600! path))
+       (sfs/spit-bytes! path lt-e {:atomic? true
+                                   :perms   "rw-------"}))
      (finally
        (zero-byte-array pkcs8!!)))))
 
