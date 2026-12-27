@@ -43,6 +43,62 @@
     (is (= 1 @stops))
     (is (nil? (deref termination 100 ::timeout)))))
 
+(defn- recording-receiver [events]
+  (let [{:keys [stop] :as server} (receiver (a/chan 3))
+        socket (proxy [DatagramChannel] [(SelectorProvider/provider)]
+                 (implCloseSelectableChannel [] (swap! events conj :closed))
+                 (send [_ ^InetSocketAddress dest]
+                   (when-not (.isOpen this) (throw (ClosedChannelException.)))
+                   (swap! events conj (.getPort dest))
+                   1))]
+    (assoc server :channel socket :thread (Thread.)
+           :stop #(do (.close socket) (stop)))))
+
+(defn- request [port]
+  (let [now (System/nanoTime)]
+    {:src (InetSocketAddress. "127.0.0.1" (int port))
+     :request-bytes (byte-array 1)
+     :received-ns now :queued-ns now}))
+
+(deftest shutdown-sends-queued-replies-before-closing-the-socket
+  (let [events (atom [])
+        {:keys [request-channel termination] :as server} (recording-receiver events)]
+    ;; Two requests fill a batch. Only closing intake can flush the third in time.
+    (doseq [port [1 2 3]] (a/>!! request-channel (request port)))
+    (with-redefs [core/respond identity
+                  config/max-batch-size (constantly 2)
+                  config/flush-ms (constantly 60000)]
+      (with-pipeline server (fn [stop!] (stop!))))
+    (is (= [1 2 3 :closed] @events))
+    (is (nil? (deref termination 0 ::timeout)))))
+
+(deftest shutdown-bounds-the-wait-for-a-stalled-worker
+  (let [events (atom [])
+        {:keys [request-channel termination] :as server} (recording-receiver events)
+        started (promise)
+        resume (promise)
+        draining (promise)
+        deadline (a/chan)]
+    (with-redefs [core/respond (fn [batch] (deliver started true) @resume batch)]
+      (with-pipeline server
+        (fn [stop!]
+          (try
+            (a/>!! request-channel (request 1))
+            (is (deref started 2000 false))
+            ;; Control the deadline so the assertions never race the clock.
+            (with-redefs [a/timeout (fn [^long ms] (deliver draining ms) deadline)]
+              (let [stopped (future (stop!) :stopped)]
+                (is (= 200 (deref draining 2000 ::timeout)))
+                (is (false? (a/offer! request-channel (request 2))))
+                (is (empty? @events))
+                (a/close! deadline)
+                (is (= :stopped (deref stopped 2000 ::timeout)))
+                (is (= [:closed] @events))
+                (is (nil? (deref termination 0 ::timeout)))))
+            (finally
+              (a/close! deadline)
+              (deliver resume true))))))))
+
 (deftest stalled-sender-sheds-old-requests-and-recovers
   ;; Use single-request batches and a small input queue. Keep the production
   ;; response depth and leave room for core.async's in-flight work.
@@ -77,11 +133,7 @@
       (let [requests (#'udp/make-request-channel)
             server (assoc (receiver requests) :channel socket)
             stop! (core/launch-pipeline! server)
-            submit! (fn [id]
-                      (let [now (System/nanoTime)]
-                        (a/offer! requests {:src (InetSocketAddress. "127.0.0.1" (int id))
-                                            :request-bytes (byte-array 1)
-                                            :received-ns now :queued-ns now})))]
+            submit! #(a/offer! requests (request %))]
         (try
           (is (every? submit! (range 1 129)))
           (is (deref stalled 3000 false))

@@ -229,15 +229,18 @@
 
 (defn- stop-pipeline! [server-map worker-map sender-done]
   (t/log! {:level :info :id ::shutdown :msg "Stopping UDP server..."})
-  ((:stop server-map))
+  ;; Reject new puts and flush the final batch. The receiver and sender
+  ;; share a socket, so closing it to wake the receiver must wait.
+  (a/close! (:request-channel server-map))
   (let [timeout (a/timeout 200)
-        [_ ch] (a/alts!! [sender-done timeout] :priority true)]
+        [_ ch] (try
+                 (a/alts!! [sender-done timeout] :priority true)
+                 (finally ((:stop server-map))))]
     (when (= ch timeout)
-      (t/log! {:level :warn :id ::shutdown-escalate :msg "Force-stopping UDP server..."})
-      ((:stop worker-map))
-      (.interrupt ^Thread (:thread server-map))))
+      (t/log! {:level :warn :id ::shutdown-escalate
+               :msg "UDP drain timed out. Discarding unsent replies."})
+      ((:stop worker-map))))
   ((:join server-map) {:msec 200})
-  (a/alts!! [sender-done (a/timeout 200)] :priority true)
   (t/log! {:level :info :id ::shutdown-done :msg "Shutdown complete."})
   (t/stop-handlers!))
 

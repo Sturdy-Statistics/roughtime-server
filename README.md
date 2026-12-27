@@ -304,19 +304,17 @@ A stalled or stopped stats collector can lose samples without restarting the
 service. Supervision detects exits and exceptions, so a stage that stays
 alive while blocked will not trigger a restart.
 
-### 6. Graceful Shutdown via Channel Closure
+### 6. Graceful shutdown
 
-A requested stop marks the pipeline as shutting down before closing the
-socket. The resulting stage exits are expected.
+On a requested stop, the server closes the request queue to new arrivals.
+The batcher processes queued requests and flushes the final partial batch
+without waiting for `--flush-ms`. Workers finish signing while the sender
+uses the original UDP socket to deliver the remaining replies.
 
-1. UDP socket is closed
-2. `request-channel` closes
-3. Batcher flushes and closes `batch-channel`
-4. Workers drain and close `response-channel`
-5. Sender exits when it drains `response-channel` or encounters the closed socket
-
-The receiver and sender share the socket. Closing it first means replies still
-in the pipeline at shutdown can be lost.
+The pipeline has **200 ms total** to drain. When the sender finishes or the
+deadline passes, the server closes the socket to wake the receiver. If time
+runs out, the server logs a warning and abandons unsent replies. It waits
+up to another 200 ms for the receiver to exit.
 
 ## Performance Notes
 
