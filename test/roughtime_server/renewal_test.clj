@@ -1,6 +1,9 @@
 (ns roughtime-server.renewal-test
   (:require [chime.core :as chime]
             [clojure.test :refer [deftest is]]
+            [roughtime-protocol.server :as protocol]
+            [roughtime-protocol.util :as u]
+            [roughtime-server.config :as config]
             [roughtime-server.core :as core]
             [roughtime-server.keys :as keys]
             [roughtime-server.schedules :as schedules]
@@ -20,16 +23,16 @@
                       (isRealized [_] @stopped)
                       clojure.lang.IBlockingDeref
                       (deref [_ ms timeout-value]
-                        (swap! waits conj [ms @core/cert])
+                        (swap! waits conj [ms (:id @core/cert)])
                         (if stop-during-wait?
                           (do (reset! stopped true) nil)
                           timeout-value)))]
-    (with-redefs [core/cert (atom :original)
+    (with-redefs [core/cert (atom {:id :original :validity-micros [0 Long/MAX_VALUE]})
                   keys/check-cert-expiration (constantly {:expires-in "1d"})
                   keys/mint-certificate (fn [_]
                                           (if (<= (swap! attempts inc) 2)
                                             (throw (ex-info "mint failed" {}))
-                                            :renewed))
+                                            {:id :renewed :validity-micros [0 Long/MAX_VALUE]}))
                   chime/chime-at (fn [_ callback]
                                    (swap! callbacks conj callback)
                                    (reify java.lang.AutoCloseable
@@ -45,7 +48,7 @@
                 ;; A successful renewal must leave the normal schedule intact.
                 (weekly! (.plusSeconds Instant/EPOCH (* 7 86400)))
                 (stop!)))]
-        {:error error :attempts @attempts :waits @waits :cert @core/cert :closed @closed
+        {:error error :attempts @attempts :waits @waits :cert (:id @core/cert) :closed @closed
          :failures (filterv #(= ::schedules/renewal-failed (:id %)) signals)}))))
 
 (deftest retry-failed-weekly-renewal-until-success
@@ -64,3 +67,80 @@
     (is (= 1 attempts))
     (is (= :original cert))
     (is (= 2 closed))))
+
+(deftest signing-requires-an-active-certificate
+  (let [start 1700000000123456
+        end 1700691200000000
+        now (atom start)
+        calls (atom 0)
+        packet (byte-array 1)]
+    (with-redefs [core/cert (atom {:validity-micros [start end]})
+                  u/now-micros (fn ^long [] @now)
+                  config/min-msg-size (constantly 1)
+                  protocol/respond (fn [_] (swap! calls inc) packet)
+                  protocol/batch-respond (fn [packets _ _] (swap! calls inc) packets)]
+      (doseq [us [start (dec end)]]
+        (reset! now us)
+        (is (= [packet] (core/respond [packet])))
+        (is (= [packet packet] (core/respond [packet packet]))))
+      (reset! calls 0)
+      (doseq [us [(dec start) end (inc end)]]
+        (reset! now us)
+        (is (= [nil] (core/respond [packet])))
+        (is (= [nil nil] (core/respond [packet packet]))))
+      (is (zero? @calls))
+      ;; The previous certificate's deadline cannot invalidate its replacement.
+      (reset! core/cert {:validity-micros [(dec end) (+ end 1000000)]})
+      (is (= [packet] (core/respond [packet]))))))
+
+(deftest discard-replies-that-cross-the-deadline
+  ;; The published protocol predates midpoint checks. Even with that version,
+  ;; never enqueue a reply that finished after the signing window closed.
+  (let [now (atom 99)
+        packet (byte-array 1)]
+    (with-redefs [core/cert (atom {:validity-micros [0 100]})
+                  u/now-micros (fn ^long [] @now)
+                  config/min-msg-size (constantly 1)
+                  protocol/respond (fn [_] (reset! now 100) packet)
+                  protocol/batch-respond (fn [packets _ _] (reset! now 100) packets)]
+      (is (= [nil] (core/respond [packet])))
+      (reset! now 99)
+      (is (= [nil nil] (core/respond [packet packet]))))))
+
+(deftest renewal-must-finish-before-the-deadline
+  (let [original {:validity-micros [0 100]}
+        replacement {:validity-micros [99 200]}
+        now (atom 99)]
+    (with-redefs [core/cert (atom original)
+                  u/now-micros (fn ^long [] @now)
+                  keys/check-cert-expiration (constantly {:expires-in "0s"})
+                  keys/mint-certificate (fn [_] (reset! now 100) replacement)]
+      (let [{:keys [error]} (t/with-signals :trap (core/install-new-cert!))]
+        (is (instance? clojure.lang.ExceptionInfo error))
+        (is (identical? original @core/cert))))))
+
+(deftest invalid-replacement-cannot-displace-a-valid-certificate
+  (doseq [window [[99 200] [0 98] nil]]
+    (let [original {:validity-micros [0 100]}]
+      (with-redefs [core/cert (atom original)
+                    u/now-micros (fn ^long [] 98)
+                    keys/check-cert-expiration (constantly {:expires-in "0s"})
+                    keys/mint-certificate (constantly {:validity-micros window})]
+        (let [{:keys [error]} (t/with-signals :trap (core/install-new-cert!))]
+          (is (instance? clojure.lang.ExceptionInfo error))
+          (is (identical? original @core/cert)))))))
+
+(deftest expiry-check-follows-the-active-key
+  (let [now (atom 99)
+        termination (promise)]
+    (with-redefs [core/cert (atom {:validity-micros [0 100]})
+                  u/now-micros (fn ^long [] @now)]
+      (is (= 1 (#'core/check-certificate! termination)))
+      (reset! core/cert {:validity-micros [99 200]})
+      (reset! now 100)
+      (is (= 100 (#'core/check-certificate! termination)))
+      (is (not (realized? termination)))
+      (reset! now 201)
+      (is (= :certificate-expired (:stage (#'core/await-termination termination))))
+      (reset! now 98)
+      (is (= :certificate-not-yet-valid (:stage (#'core/await-termination (promise))))))))

@@ -9,6 +9,7 @@
             [roughtime-protocol.util :as u]
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
+            [roughtime-server.keys :as keys]
             [roughtime-server.worker :as worker])
   (:import (java.net InetSocketAddress)))
 
@@ -50,7 +51,8 @@
 (deftest single-request-only-drafts
   (let [lt (sign/gen-ed25519-kp)
         pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))]
-    (with-redefs [core/cert (atom (protocol/mint-new-certificate-map (.getPrivate lt)))
+    (with-redefs [core/cert (atom (keys/with-validity
+                                   (protocol/mint-new-certificate-map (.getPrivate lt))))
                   config/min-msg-size (constantly 1012)]
       (doseq [[drafts kept] [[[1] [0]]
                              [[2] [0]]

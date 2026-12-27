@@ -2,6 +2,7 @@
   (:require [clojure.core.async :as a]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [roughtime-protocol.server :as protocol]
+            [roughtime-protocol.util :as u]
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
             [roughtime-server.schedules :as schedules]
@@ -138,7 +139,8 @@
   (testing "a rejected request keeps its slot and cannot trip the worker count check"
     (let [reject (fn [& _] (throw (ex-info "invalid request" {})))
           packet (byte-array 1)]
-      (with-redefs [config/min-msg-size (constantly 1)
+      (with-redefs [core/cert (atom {:validity-micros [0 Long/MAX_VALUE]})
+                    config/min-msg-size (constantly 1)
                     protocol/respond reject
                     protocol/batch-respond reject]
         (is (= [nil] (core/respond [packet])))
@@ -166,28 +168,43 @@
 
 ;; Run the service entry point in a child JVM so the real exit status is tested
 ;; without opening a socket, reading credentials or starting scheduled jobs.
-(defn -main []
-  (let [server (receiver)]
-    (a/close! (:request-channel server))
+(defn -main [stage]
+  (let [server (receiver)
+        start 1700000000000000
+        end (+ start (* core/online-key-lifetime-secs 1000000))
+        now (atom start)]
+    (when (= stage "batcher") (a/close! (:request-channel server)))
     (with-redefs [core/init-logging! (fn [_])
                   core/init-bailey! (fn [])
-                  core/install-new-cert! (fn [])
+                  core/install-new-cert! #(reset! core/cert {:validity-micros [start end]})
                   core/log-public-key (fn [])
+                  u/now-micros (fn ^long [] (first (swap-vals! now inc)))
                   schedules/start-key-rotators! (fn [_] (fn []))
-                  udp/run-server! (fn [_ _ termination] (assoc server :termination termination))]
+                  udp/run-server! (fn [_ _ termination]
+                                    ;; No traffic. The first clock check is 1 µs before
+                                    ;; expiry and the next one is at the deadline.
+                                    (when (= stage "certificate-expired")
+                                      (reset! now (dec end)))
+                                    (assoc server :termination termination))]
       (core/-main))))
 
-(deftest service-fails-visibly
+(defn- check-fatal-exit [stage]
   (let [cmd [(str (System/getProperty "java.home") "/bin/java")
              "-cp" (System/getProperty "java.class.path")
-             "clojure.main" "-m" "roughtime-server.pipeline-test"]
+             "clojure.main" "-m" "roughtime-server.pipeline-test" stage]
         child (.start (doto (ProcessBuilder. ^java.util.List cmd)
                         (.redirectErrorStream true)))]
     (try
       (if (.waitFor child 30 TimeUnit/SECONDS)
         (let [output (slurp (.getInputStream child))]
           (is (= 1 (.exitValue child)) output)
-          (is (re-find #"Fatal pipeline exit in batcher" output) output))
-        (is false "Service stayed alive after the batcher stopped"))
+          (is (.contains ^String output (str "Fatal pipeline exit in " stage)) output))
+        (is false (str "Service stayed alive after " stage)))
       (finally
         (when (.isAlive child) (.destroyForcibly child))))))
+
+(deftest service-fails-visibly
+  (check-fatal-exit "batcher"))
+
+(deftest idle-server-exits-at-expiry
+  (check-fatal-exit "certificate-expired"))

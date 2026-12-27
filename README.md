@@ -312,6 +312,12 @@ at 1 a.m. Pacific time. If renewal fails, the server logs the remaining lifetime
 and the error, keeps the current certificate and retries once an hour. After a
 successful retry it resumes the regular Wednesday schedule.
 
+If the certificate expires, the server logs `certificate-expired` and exits
+with status 1, even if no requests arrive or renewal is blocked. A clock step
+back before the certificate's start time also stops the service. The supplied
+systemd unit restarts it on failure. If the signing identity is missing, restore
+it before restarting the service. Never run provisioning to repair a lost key.
+
 ### Verifying operation
 
 By default, the server listens on:

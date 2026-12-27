@@ -4,6 +4,7 @@
    [clojure.core.async :as a]
    ;;
    [roughtime-protocol.server :as s]
+   [roughtime-protocol.util :as util]
    ;;
    [roughtime-server.config :as config]
    [roughtime-server.keys :as keys :refer [mint-certificate
@@ -15,6 +16,7 @@
    [roughtime-server.worker     :as worker]
    [roughtime-server.sender     :as sender]
    [roughtime-server.schedules  :as sch]
+   [roughtime-server.supervision :as supervision]
    ;;
    [babashka.fs :as fs]
    [sturdy.fs :as sfs]
@@ -92,11 +94,23 @@
                :msg "Could not read the previous online certificate's expiration"
                :data {:exception (.getName (class ex))}}))))
 
+(defn- valid-at? [[start end] now]
+  (and start end (<= start now) (< now end)))
+
 (defn install-new-cert! []
   (when-let [old @cert]
     (log-cert-expiration! old))
   (let [new (mint-certificate online-key-lifetime-secs)]
-    (swap! cert (constantly new))
+    ;; Never hold this lock during key I/O. A late result must not conceal
+    ;; an expired delegation from the main thread.
+    (locking cert
+      (let [now (util/now-micros)
+            deadline (second (:validity-micros @cert))]
+        (when (and deadline (>= now deadline))
+          (throw (ex-info "Online certificate expired during renewal" {})))
+        (when-not (valid-at? (:validity-micros new) now)
+          (throw (ex-info "New online certificate is outside its signing window" {})))
+        (reset! cert new)))
     (t/log! {:level :info
              :id ::cert-install
              :msg "Installed new online certificate"})))
@@ -110,14 +124,23 @@
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; server
 
+(defn- with-signing-certificate [generate]
+  ;; Check the same immutable snapshot on both sides of protocol processing.
+  ;; A renewal during a long batch cannot extend the old key's lifetime.
+  (let [{:keys [validity-micros] :as current} @cert]
+    (when (valid-at? validity-micros (util/now-micros))
+      (let [result (generate current)]
+        (when (valid-at? validity-micros (util/now-micros)) result)))))
+
 (defn respond-single
   "make a closure around s/respond which is a single-arg function of the
   request-packet"
   ^bytes [^bytes request-packet]
   (try
-    (s/respond {:request-bytes request-packet
-                :cert-map @cert
-                :min-size-bytes (config/min-msg-size)})
+    (with-signing-certificate
+      #(s/respond {:request-bytes request-packet
+                   :cert-map %
+                   :min-size-bytes (config/min-msg-size)}))
     (catch Exception ex
       (t/log! {:level :error
                :id ::respond
@@ -134,16 +157,16 @@
   "make a closure around s/batch-respond which is a single-arg function of the
   batch of request-packets"
   [request-batch]
-  (try
-    (s/batch-respond request-batch @cert
-                     {:min-size-bytes (config/min-msg-size)
-                      :on-batch-error log-batch-error})
-    (catch Exception ex
-      (t/log! {:level :error
-               :id ::batch-respond
-               :error ex})
-      ;; Preserve one slot per request even when the batch cannot be parsed.
-      (vec (repeat (count request-batch) nil)))))
+  (or (try
+        (with-signing-certificate
+          #(s/batch-respond request-batch %
+                            {:min-size-bytes (config/min-msg-size)
+                             :on-batch-error log-batch-error}))
+        (catch Exception ex
+          (t/log! {:level :error :id ::batch-respond :error ex})
+          nil))
+      ;; Preserve one slot per request on expiry or malformed input.
+      (vec (repeat (count request-batch) nil))))
 
 (defn respond
   [request-batch]
@@ -214,6 +237,30 @@
     (finally
       (System/exit 1))))
 
+(defn- check-certificate! [termination]
+  (locking cert
+    (let [[start end] (:validity-micros @cert)
+          now (util/now-micros)]
+      (cond
+        (>= now end)
+        (supervision/exited! termination :certificate-expired
+                             (ex-info "Online certificate expired" {:expires-us end :now-us now}))
+        (< now start)
+        (supervision/exited! termination :certificate-not-yet-valid
+                             (ex-info "Clock precedes online certificate" {:starts-us start :now-us now}))
+        :else (- end now)))))
+
+(defn- await-termination [termination]
+  ;; Check even on an idle server or while renewal is blocked. Re-read the
+  ;; wall clock at least once a second to handle clock steps and new keys.
+  (loop []
+    (if-let [remaining-us (and (not (realized? termination))
+                               (check-certificate! termination))]
+      (let [wait-ms (min 1000 (quot (+ remaining-us 999) 1000))
+            result (deref termination wait-ms ::tick)]
+        (if (= ::tick result) (recur) result))
+      @termination)))
+
 (defn- run-service! []
   (install-new-cert!)
   (log-public-key)
@@ -227,7 +274,7 @@
                           (deliver termination nil)
                           (try (stop-rotators!)
                                (finally (stop!)))))
-    (when-let [failure @termination]
+    (when-let [failure (await-termination termination)]
       (fail-pipeline! failure))))
 
 (defn -main [& argv]

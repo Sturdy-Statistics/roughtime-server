@@ -17,7 +17,8 @@
 (defn- eight-day-delegation []
   (let [lt (sign/gen-ed25519-kp)]
     (at-second 1700000000
-      #(protocol/mint-new-certificate-map (.getPrivate lt) {:expires-in-seconds 691200}))))
+      #(keys/with-validity
+         (protocol/mint-new-certificate-map (.getPrivate lt) {:expires-in-seconds 691200})))))
 
 (deftest selects-the-certificate-and-its-wire-version
   (let [version protocol-config/fiducial-version
@@ -35,10 +36,11 @@
 
 (deftest first-install-and-weekly-rotation
   (let [old (eight-day-delegation)
-        replacement {:new true}]
+        replacement {:new true :validity-micros [0 Long/MAX_VALUE]}]
     (with-redefs [core/cert (atom nil)
                   keys/mint-certificate (constantly old)]
-      (let [{:keys [signals error]} (t/with-signals :trap (core/install-new-cert!))]
+      (let [{:keys [signals error]} (at-second 1700000000
+                                      #(t/with-signals :trap (core/install-new-cert!)))]
         (is (nil? error))
         (is (= [::core/cert-install] (mapv :id signals))))
       (with-redefs [keys/mint-certificate (constantly replacement)]
@@ -65,7 +67,7 @@
 (deftest unreadable-expiration-does-not-block-replacement
   (doseq [old [{:online-prv!! :unused}
                {protocol-config/fiducial-version (byte-array 1)}]]
-    (let [replacement {:new true}]
+    (let [replacement {:new true :validity-micros [0 Long/MAX_VALUE]}]
       (with-redefs [core/cert (atom old)
                     keys/mint-certificate (constantly replacement)]
         (let [{:keys [signals error]} (t/with-signals :trap (core/install-new-cert!))]

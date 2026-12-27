@@ -80,6 +80,22 @@
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; new certificate
 
+(defn- delegation [certificate]
+  (-> certificate tlv/decode-rt-message (get "DELE") tlv/decode-rt-message))
+
+(defn with-validity
+  "Cache the common signing window of a freshly minted certificate map.
+  Google and MJD preserve microseconds. Modern IETF drafts use whole seconds."
+  [cert-map]
+  (let [google (delegation (get cert-map 0))
+        ietf (delegation (get cert-map protocol-config/fiducial-version))
+        micros (fn [dele tag] (long (endian/uint64-le->bigint (get dele tag))))
+        start (max (micros google "MINT") (* 1000000 (micros ietf "MINT")))
+        end (min (micros google "MAXT") (* 1000000 (micros ietf "MAXT")))]
+    (when-not (< start end)
+      (throw (ex-info "No common online certificate validity interval" {})))
+    (assoc cert-map :validity-micros [start end])))
+
 (defn mint-certificate
   [expires-in-seconds]
   (let [lt!! (read-longterm!!)
@@ -93,13 +109,12 @@
     (t/log! {:level :info
              :id ::new-certificate
              :msg "minted new certificate"})
-    cert-map))
+    (with-validity cert-map)))
 
 (defn- legacy-expiration [certificate]
   ;; Protocol 0.2.0 and 0.2.1 leave MAXT as bytes. Their fiducial version
   ;; encodes Unix seconds. Remove this path once the versioned API is pinned.
-  (let [exp (-> certificate tlv/decode-rt-message (get "DELE")
-                tlv/decode-rt-message (get "MAXT") endian/uint64-le->bigint)
+  (let [exp (-> certificate delegation (get "MAXT") endian/uint64-le->bigint)
         now (util/now-seconds)]
     {:now now :exp exp :expires-in (time/format-duration (- exp now))}))
 

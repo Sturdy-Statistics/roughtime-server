@@ -3,6 +3,7 @@
             [bailey.core :as bailey]
             [clojure.test :refer [deftest is]]
             [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.util :as u]
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
             [roughtime-server.keys :as keys]
@@ -24,6 +25,17 @@
       (is (thrown? clojure.lang.ExceptionInfo (keys/mint-certificate 60)))
       (is (not (fs/exists? private)))
       (is (not (fs/exists? public))))))
+
+(deftest certificate-covers-the-common-signing-window
+  (with-artifacts
+    (fn [_ _]
+      (with-out-str (keys/make-secrets))
+      ;; Google and early MJD drafts preserve fractional seconds. Newer
+      ;; drafts truncate the end of the eight days to a whole second.
+      (with-redefs [u/now-micros (fn ^long [] 1700000000123456)
+                    u/now-seconds (fn ^long [] 1700000000)]
+        (is (= [1700000000123456 1700691200000000]
+               (:validity-micros (keys/mint-certificate core/online-key-lifetime-secs))))))))
 
 (deftest provision-once-and-preserve-the-surviving-key
   (with-artifacts
