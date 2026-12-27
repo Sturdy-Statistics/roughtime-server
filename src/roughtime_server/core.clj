@@ -158,46 +158,62 @@
 ;; Protocol 0.2.1 needs the extra selection pass. With the updated protocol
 ;; we only need it to distinguish a rejected input from a signing failure
 ;; when the responder reports an error.
-(defn- eligible? [^bytes packet expected opts batch?]
-  (try
-    (let [{:keys [version message message-len]} (request/parse-request packet opts)
-          requested (get message "SRV")]
-      (and (>= (alength packet) config/min-packet-size)
-           (<= message-len (:max-size-bytes opts))
-           (not (and batch? (contains? #{0x80000001 0x80000002} version)))
-           (or (< version 0x8000000a) (nil? requested) (util/bytes= expected requested))))
-    (catch clojure.lang.ExceptionInfo _ false)))
+(defn- eligible-request [^bytes packet expected opts batch?]
+  (when-let [{:keys [version message message-len] :as parsed}
+             (try (request/parse-request packet opts)
+                  (catch clojure.lang.ExceptionInfo _ nil))]
+    (let [requested (get message "SRV")]
+      (when (and (>= (alength packet) config/min-packet-size)
+                 (<= message-len (:max-size-bytes opts))
+                 (not (and batch? (contains? #{0x80000001 0x80000002} version)))
+                 (or (< version 0x8000000a) (nil? requested) (util/bytes= expected requested)))
+        parsed))))
 
-(defn- single-reply [packet current opts]
-  (when (or (not (::keys/legacy-srv? current))
-            (eligible? packet (:srv current) opts false))
-    (try
-      (s/respond (assoc opts :request-bytes packet :cert-map current))
-      (catch clojure.lang.ExceptionInfo ex
-        ;; Validation and response generation can both throw ExceptionInfo.
-        (when (eligible? packet (:srv current) opts false)
-          (throw ex))))))
-
-(defn- log-batch-error [version ex]
+(defn- version-error! [event current version ex]
+  ;; Let unexpected faults reach supervision, even when wrapped in ex-info.
+  (let [{:keys [midpoint-micros validity-micros]} (ex-data ex)
+        outside-window? (and (integer? midpoint-micros)
+                             (= validity-micros (:validity-micros current))
+                             (not (valid-at? validity-micros midpoint-micros)))]
+    (when-not (and (instance? clojure.lang.ExceptionInfo ex)
+                   (or (not (bytes? (get current version))) outside-window?))
+      (throw ex)))
   (t/log! {:level :error
-           :id ::batch-version-failed
+           :id event
            :msg "Failed to generate responses for one protocol version"
            :data {:version version :exception (.getName (class ex))}}))
 
+(defn- single-result [packet current opts]
+  (if (and (::keys/legacy-srv? current)
+           (not (eligible-request packet (:srv current) opts false)))
+    [[nil] 1]
+    (try
+      [[(s/respond (assoc opts :request-bytes packet :cert-map current))] nil]
+      (catch clojure.lang.ExceptionInfo ex
+        ;; A rejected packet and a failed response both have an empty slot.
+        (if-let [req (eligible-request packet (:srv current) opts false)]
+          (do (version-error! ::respond current (:version req) ex)
+              [[nil] 0])
+          [[nil] 1])))))
+
 (defn- legacy-batch [packets current opts]
-  ;; Protocol 0.2.1 silently swallows per-version failures. Select only
-  ;; eligible inputs, so any remaining nil from the responder is a failure.
-  (let [slots (vec (keep-indexed (fn [i packet]
-                                   (when (eligible? packet (:srv current) opts true) i))
-                                 packets))
-        n (count packets)
-        replies (cond
-                  (= n (count slots)) (s/batch-respond packets current opts)
-                  (empty? slots) (vec (repeat n nil))
-                  :else (let [selected (s/batch-respond (mapv (vec packets) slots) current opts)]
-                          (reduce-kv (fn [out i pos] (assoc out pos (selected i)))
-                                     (vec (repeat n nil)) slots)))]
-    [replies (- n (count slots))]))
+  ;; 0.2.1 catches Throwable inside batch-respond. Use its per-version
+  ;; responder directly with the requests parsed during selection.
+  (let [parse (fn [i packet]
+                (when-let [req (eligible-request packet (:srv current) opts true)]
+                  (assoc req :pos i)))
+        groups (group-by :version (map-indexed parse packets))
+        respond-group
+        (fn [out version requests]
+          (let [replies (try (s/batch-respond--single-version version requests current)
+                             (catch clojure.lang.ExceptionInfo ex
+                               (version-error! ::batch-version-failed current version ex)
+                               []))]
+            (reduce-kv (fn [out i reply] (assoc out (:pos (requests i)) reply))
+                       out replies)))]
+    ;; Rejected packets are the nil group and keep their original empty slots.
+    [(reduce-kv respond-group (vec (repeat (count packets) nil)) (dissoc groups nil))
+     (count (get groups nil))]))
 
 (defn- batch-result
   "Return [replies rejection-count]. Omit the count when every missing
@@ -206,13 +222,15 @@
   (if (::keys/legacy-srv? current)
     (legacy-batch packets current opts)
     (let [failed? (volatile! false)
-          on-error (fn [v ex] (vreset! failed? true) (log-batch-error v ex))
+          on-error (fn [v ex]
+                     (version-error! ::batch-version-failed current v ex)
+                     (vreset! failed? true))
           replies (s/batch-respond packets current (assoc opts :on-batch-error on-error))
           ;; A failed version can also contain rejected selectors. Recheck
           ;; only unanswered slots, and only after a group error.
           rejected (when @failed?
                      (reduce-kv (fn [n i reply]
-                                  (if (or reply (eligible? (nth packets i) (:srv current) opts true))
+                                  (if (or reply (eligible-request (nth packets i) (:srv current) opts true))
                                     n
                                     (inc n)))
                                 0 replies))]
@@ -223,16 +241,12 @@
   validity check has accepted the completed batch."
   [packets counters batch?]
   (let [[replies rejected]
-        (try
-          (with-signing-certificate
-            (fn [current]
-              (let [opts (message-limits)]
-                (if batch?
-                  (batch-result packets current opts)
-                  [[(single-reply (first packets) current opts)] nil]))))
-          (catch Exception ex
-            (t/log! {:level :error :id (if batch? ::batch-respond ::respond) :error ex})
-            nil))]
+        (with-signing-certificate
+          (fn [current]
+            (let [opts (message-limits)]
+              (if batch?
+                (batch-result packets current opts)
+                (single-result (first packets) current opts)))))]
     (when counters
       (if replies
         (let [missing (reduce (fn [n reply] (if reply n (inc n))) 0 replies)

@@ -313,7 +313,11 @@ applies to unexpected exceptions inside the worker pool. The
 [systemd unit](conf/roughtime.service) sets `Restart=on-failure` and
 `RestartSec=2`. Check `journalctl -u roughtime` for the failure and restart.
 
-Rejected requests and recoverable UDP send errors affect individual replies.
+Malformed requests and recoverable UDP send errors affect individual replies.
+A missing delegation or a midpoint outside the signing window counts as a
+response failure for the affected version. Other versions in the batch can
+still succeed while the active certificate remains valid. Unexpected errors
+during response generation reach the supervisor with their original cause.
 A stalled or stopped stats collector can lose samples without restarting the
 service. Supervision detects exits and exceptions, so a stage that stays
 alive while blocked will not trigger a restart.

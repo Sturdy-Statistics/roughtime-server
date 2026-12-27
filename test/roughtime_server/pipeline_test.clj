@@ -1,10 +1,13 @@
 (ns roughtime-server.pipeline-test
   (:require [clojure.core.async :as a]
             [clojure.test :refer [deftest is testing use-fixtures]]
-            [roughtime-protocol.server :as protocol]
+            [roughtime-protocol.request :as rq]
+            [roughtime-protocol.sig :as sig]
+            [roughtime-protocol.sign :as sign]
             [roughtime-protocol.util :as u]
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
+            [roughtime-server.keys :as keys]
             [roughtime-server.schedules :as schedules]
             [roughtime-server.server-udp :as udp]
             [roughtime-server.stats :as stats]
@@ -193,14 +196,36 @@
             (a/>!! request-channel {:request-bytes (byte-array 1)})
             (is (= {:stage :workers :cause cause} (deref termination 2000 ::timeout)))))))))
 
+(deftest unexpected-signing-errors-reach-supervision
+  ;; Exercise the actual response code, including the per-version batch handler.
+  (let [lt (sign/gen-ed25519-kp)
+        pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))
+        cert (keys/mint-verified-certificate (.getPrivate lt) pub 3600)
+        packet (rq/make-request {:ver [0]})]
+    (doseq [size [1 2]
+            cause [(IllegalStateException. "unexpected signer failure")
+                   (ex-info "unexpected signer failure" {})]]
+      (testing (str "batch size " size " with " (class cause))
+        (let [input (a/chan 1)
+              termination (promise)
+              counters (stats/counters)]
+          (with-redefs [core/cert (atom cert)
+                        config/config (constantly (config/parse! []))
+                        sig/sign-srep (fn [& _] (throw cause))]
+            (worker/launch-workers! {:batch-channel input :num-workers 1
+                                     :respond-fn #(core/respond % counters)
+                                     :termination termination})
+            (try
+              (a/>!! input {:batch (vec (repeat size {:request-bytes packet}))})
+              (is (= {:stage :workers :cause cause} (deref termination 2000 ::timeout)))
+              (is (zero? (:response-failed (stats/snapshot counters))))
+              (finally (a/close! input)))))))))
+
 (deftest recoverable-protocol-errors
   (testing "a rejected request keeps its slot and cannot trip the worker count check"
-    (let [reject (fn [& _] (throw (ex-info "invalid request" {})))
-          packet (byte-array 1)]
+    (let [packet (byte-array 1)]
       (with-redefs [core/cert (atom {:validity-micros [0 Long/MAX_VALUE]})
-                    config/config (constantly (config/parse! []))
-                    protocol/respond reject
-                    protocol/batch-respond reject]
+                    config/config (constantly (config/parse! []))]
         (is (= [nil] (core/respond [packet])))
         (is (= [nil nil] (core/respond [packet packet])))))))
 

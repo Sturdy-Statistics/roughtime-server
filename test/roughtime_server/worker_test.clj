@@ -7,6 +7,7 @@
             [roughtime-protocol.request :as request]
             [roughtime-protocol.server :as protocol]
             [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.srep :as srep]
             [roughtime-protocol.tlv :as tlv]
             [roughtime-protocol.util :as u]
             [roughtime-server.config :as config]
@@ -136,6 +137,18 @@
           (check [junk] [false] 1 0)
           (check [foreign] [false] 1 0)
           (check [early junk foreign google] [false false false true] 3 0)
+          ;; The clock can leave the window while sampling one version's MIDP.
+          (let [build srep/srep-bytes
+                window (:validity-micros cert)]
+            (with-redefs [srep/srep-bytes
+                          (fn [root opts]
+                            (if (= 0x8000000c (:version opts))
+                              (throw (ex-info "Outside signing window"
+                                              {:validity-micros window :midpoint-micros (second window)}))
+                              (build root opts)))]
+              (check [valid] [false] 0 1)
+              (check [valid foreign early junk google valid]
+                     [false false false false true false] 3 2)))
           ;; One signing error affects two requests. The foreign selector
           ;; in that same group would never have been signed.
           (swap! core/cert dissoc 0x8000000c)
