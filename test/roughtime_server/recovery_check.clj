@@ -1,0 +1,126 @@
+(ns roughtime-server.recovery-check
+  "Opt-in disaster recovery drill. All credentials and UDP endpoints are disposable."
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
+            [roughtime-protocol.client :as client]
+            [roughtime-server.config :as config]
+            [roughtime-server.core :as core]
+            [roughtime-server.keys :as keys]
+            [roughtime-server.server-udp :as udp]
+            [sturdy.fs :as sfs])
+  (:import (java.io File)
+           (java.security SecureRandom)
+           (java.util.concurrent TimeUnit)))
+
+(def ^:private identity-files ["longterm.prv.bytes" "longterm.pub" "bailey-keychain.encrypted"])
+(def ^:private resource "resources/tempel_server_keys/backup_pub.key")
+(def ^:private offline-key "OFFLINE_backup_keychain.enc")
+
+(defn- check! [ok message]
+  (when-not ok (throw (ex-info message {}))))
+
+(defn- password! [dir]
+  (let [file (fs/create-file (fs/path dir "password.bytes") {:posix-file-permissions "rw-------"})]
+    (sfs/spit-bytes! file (.generateSeed (SecureRandom.) 32) {:perms "r--------"})))
+
+(defn- probe! [pin]
+  (config/load! [])
+  (#'core/init-bailey!)
+  (core/install-new-cert!)
+  (let [receiver (udp/run-server! "127.0.0.1" 0)
+        stop! (core/launch-pipeline! receiver)
+        port (.getPort (.getLocalAddress (:channel receiver)))]
+    (try
+      (let [exchange (client/make-request
+                      {:addresses [{:protocol "udp" :address (str "127.0.0.1:" port)}]
+                       :public-key pin :version-no 0x8000000c :msg-size 1024})]
+        (check! (= :ok (client/validate-response exchange)) "Reply did not verify"))
+      (finally (stop!)))))
+
+;; Run each stage in a fresh JVM. Use only the test host's resource directory,
+;; even if the checkout already contains a backup public key.
+(defn- child! [host admin-password main & args]
+  (let [cp (->> (str/split (System/getProperty "java.class.path") #":")
+                (map fs/absolutize)
+                (remove #{(fs/absolutize "resources")})
+                (cons (fs/path host "resources"))
+                (str/join File/pathSeparator))
+        cmd (into [(str (System/getProperty "java.home") "/bin/java")
+                   (str "-Droughtime.test.host=" host)
+                   "-cp" cp "clojure.main" "-m" main] args)
+        builder (doto (ProcessBuilder. ^java.util.List cmd)
+                  (.directory (fs/file host))
+                  (.redirectErrorStream true))
+        env (.environment builder)
+        _ (if admin-password
+            (.put env "TEMPEL_ADMIN_PASSWORD" admin-password)
+            (.remove env "TEMPEL_ADMIN_PASSWORD"))
+        proc (.start builder)
+        output (future (slurp (.getInputStream proc)))]
+    (try
+      (check! (.waitFor proc 120 TimeUnit/SECONDS) "Child JVM timed out")
+      (check! (zero? (.exitValue proc)) (str "Recovery stage failed: " (first args) "\n" @output))
+      (finally
+        (when (.isAlive proc) (.destroyForcibly proc))))))
+
+(defn- host! [root name]
+  (let [host (fs/path root name)]
+    (doseq [sub ["logs" "secrets" "artifacts" "resources/tempel_server_keys"]]
+      (fs/create-dirs (fs/path host sub)))
+    host))
+
+(defn- install-and-probe! [root stage pin name]
+  (let [host (host! root name)]
+    (child! host nil "roughtime-server.recovery" "verify" (str stage) pin)
+    (fs/copy (fs/path stage "backup_pub.key") (fs/path host resource))
+    ;; Emulate the credential file supplied by systemd to the service user.
+    (fs/copy (fs/path stage "password.bytes") (fs/path host "secrets/password.bytes"))
+    (fs/set-posix-file-permissions (fs/path host "secrets/password.bytes") "r--------")
+    (doseq [file identity-files]
+      (fs/copy (fs/path stage file) (fs/path host "artifacts" file)))
+    (child! host nil "roughtime-server.recovery-check" "probe" pin)
+    (println "PASS" name "UDP response verified with the original public key")))
+
+(defn- drill! []
+  (fs/with-temp-dir [root]
+    (let [source (host! root "source")
+          backup (fs/create-dir (fs/path root "backup"))
+          admin (str (random-uuid))]
+      (child! source admin "roughtime-server.recovery-check" "provision")
+      (let [pin (:b64 (sfs/slurp-edn (fs/path source "artifacts/longterm.pub")))]
+        (child! source nil "roughtime-server.recovery-check" "probe" pin)
+        (doseq [file identity-files]
+          (fs/copy (fs/path source "artifacts" file) (fs/path backup file)))
+        (fs/copy (fs/path source resource) (fs/path backup "backup_pub.key"))
+        (fs/copy (fs/path source "secrets/password.bytes") (fs/path backup "password.bytes"))
+        (fs/copy (fs/path source "secrets" offline-key) (fs/path root offline-key))
+        (fs/delete-tree source)
+        (println "PASS original identity verified, source host removed")
+        (install-and-probe! root backup pin "saved-password")
+        ;; Lose every copy of the server password before using the offline key.
+        (fs/delete-tree (fs/path root "saved-password"))
+        (fs/delete (fs/path backup "password.bytes"))
+        (fs/move (fs/path root offline-key) (fs/path backup offline-key))
+        (let [stage (fs/create-dir (fs/path root "rewrapped") {:posix-file-permissions "rwx------"})]
+          (password! stage)
+          (child! root admin "roughtime-server.recovery"
+                  "recover-offline" (str backup) (str stage) pin)
+          (install-and-probe! root stage pin "offline-key"))))))
+
+(defn -main [& [stage pin]]
+  (try
+    (when stage
+      (check! (and (System/getProperty "roughtime.test.host")
+                   (fs/same-file? "." (System/getProperty "roughtime.test.host")))
+              "Run clojure -M:recovery-test without arguments"))
+    (case stage
+      "provision" (do (password! "secrets")
+                      (keys/make-backup-key {:secrets-dir "secrets"})
+                      (core/-main "--provision-identity"))
+      "probe" (probe! pin)
+      nil (drill!))
+    (shutdown-agents)
+    (System/exit 0)
+    (catch Exception ex
+      (binding [*out* *err*] (println (ex-message ex)))
+      (System/exit 1))))

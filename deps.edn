@@ -22,6 +22,10 @@
            :recovery
            {:main-opts ["-m" "roughtime-server.recovery"]}
 
+           :recovery-test
+           {:extra-paths ["test"]
+            :main-opts ["-m" "roughtime-server.recovery-check"]}
+
            :local-protocol
            {:override-deps {com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}}
 
