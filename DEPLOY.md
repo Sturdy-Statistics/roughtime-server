@@ -185,17 +185,19 @@ This is a separate check. The deployment targets still pull and build on the hos
 
 ### Initial Deploy
 
-On a **new server only**, stage the JAR and explicitly create the signing
-identity before enabling the service. Run the one-time command with the same
-user, working directory and encrypted credential as the service.
+On a **new server only**, complete [credential setup](#4-provision-credentials-on-a-new-server)
+and save the recovery material first. The old `make -f server.mk server`
+shortcut now stops with instructions. The commands below stage the JAR,
+create the signing identity once under the service account and enable
+the service only if both steps succeed.
 
 ```bash
-make -f server.mk install-jar
+make -f server.mk install-jar &&
 sudo systemd-run --wait --collect --pipe \
   -p User=roughtime -p Group=roughtime -p WorkingDirectory=/opt/roughtime \
   -p UMask=0077 \
   -p LoadCredentialEncrypted=password.bytes:/etc/roughtime/password.bytes.cred \
-  /bin/sh -c 'exec /usr/bin/java -jar /opt/roughtime/current-standalone.jar --provision-identity --tpm-secrets-dir "$CREDENTIALS_DIRECTORY"'
+  /bin/sh -c 'exec /usr/bin/java -jar /opt/roughtime/current-standalone.jar --provision-identity --tpm-secrets-dir "$CREDENTIALS_DIRECTORY"' &&
 make -f server.mk server-enable
 ```
 

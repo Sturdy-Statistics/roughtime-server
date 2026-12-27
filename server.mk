@@ -33,9 +33,11 @@ help: ## Show server service targets
 
 .PHONY: server deploy
 
-server: install-jar server-enable server-logs ## Orchestrated first-time/full install
+server: ## Retired shortcut. Follow DEPLOY.md to provision an identity before server-enable
+	$(error For a new server, follow DEPLOY.md in order (install-jar, one-time --provision-identity, server-enable). \
+	  Use deploy for updates or RECOVERY.md to restore an existing identity)
 
-deploy: install-jar server-restart server-logs ## Pull latest, restart, tail logs
+deploy: install-jar server-restart server-logs ## Update an existing server, restart and follow logs
 
 # ==========================================================================
 # variable definitions

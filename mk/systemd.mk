@@ -22,7 +22,7 @@ $(UNIT_DEST): $(SERVICE_SRC)
 
 server-install: $(UNIT_DEST) ## Install systemd unit and daemon-reload
 
-server-enable: | $(UNIT_DEST) ## Enable and start the service
+server-enable: | $(UNIT_DEST) ## Enable and start after provisioning or restoring the identity
 	@echo ">> Enabling and starting $(SERVICE_NAME)..."
 	sudo systemctl enable --now "$(SERVICE_NAME)"
 	$(SUBMAKE) server-status

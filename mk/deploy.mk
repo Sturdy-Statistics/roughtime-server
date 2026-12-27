@@ -10,7 +10,7 @@ INSTALLED_STAMP := .installed/$(SERVICE_NAME)/uberjar.stamp
 # build and stage artifact
 
 .PHONY: install-jar
-install-jar: build-uber stage-jar prune-releases
+install-jar: build-uber stage-jar prune-releases ## Build and stage the JAR without starting the service
 
 # ==========================================================================
 # build and stage artifact
