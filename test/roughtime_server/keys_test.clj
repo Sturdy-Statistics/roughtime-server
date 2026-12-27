@@ -82,10 +82,11 @@
                (:data (first signals))))))))
 
 (deftest unreadable-expiration-does-not-block-replacement
+  ;; Reporting decodes the wire certificate independently of the cached window.
   (doseq [old [{:online-prv!! :unused}
                {protocol-config/fiducial-version (byte-array 1)}]]
     (let [replacement {:new true :validity-micros [0 Long/MAX_VALUE]}]
-      (with-redefs [core/cert (atom old)
+      (with-redefs [core/cert (atom (assoc old :validity-micros [0 Long/MAX_VALUE]))
                     keys/mint-certificate (constantly replacement)]
         (let [{:keys [signals error]} (t/with-signals :trap (core/install-new-cert!))]
           (is (nil? error))

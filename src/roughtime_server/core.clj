@@ -121,13 +121,13 @@
   (when-let [old @cert]
     (log-cert-expiration! old))
   (let [new (mint-certificate online-key-lifetime-secs)]
-    ;; Never hold this lock during key I/O. A late result must not conceal
-    ;; an expired delegation from the main thread.
+    ;; Keep key I/O outside the lock. Recheck the active certificate here
+    ;; so a swap cannot hide expiry or a clock rollback from supervision.
     (locking cert
-      (let [now (util/now-micros)
-            deadline (second (:validity-micros @cert))]
-        (when (and deadline (>= now deadline))
-          (throw (ex-info "Online certificate expired during renewal" {})))
+      (let [current @cert
+            now (util/now-micros)]
+        (when (and current (not (valid-at? (:validity-micros current) now)))
+          (throw (ex-info "Current online certificate is outside its signing window" {})))
         (when-not (valid-at? (:validity-micros new) now)
           (throw (ex-info "New online certificate is outside its signing window" {})))
         (reset! cert new)))
