@@ -10,7 +10,7 @@
         jarohen/chime             {:mvn/version "0.3.3"}
         com.sturdystats/bailey    {:mvn/version "0.0.8"}
 
-        com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}
+        com.sturdystats/roughtime-protocol {:mvn/version "0.3.0"}}
 
  :aliases {:run
            {:main-opts ["-m" "roughtime-server.core"]}

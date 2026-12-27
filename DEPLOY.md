@@ -3,10 +3,9 @@
 This guide covers deploying the server to an Amazon Linux 2023 instance.
 It *may* work on other RHEL-based instances, but this has not been tested.
 
-**Before deploying this branch**, publish the matching protocol release
-and pin it in `deps.edn`. The temporary `:local/root` dependency expects a
-sibling checkout on the build host. Run the [JAR check](README.md#testing-a-specific-build)
-with the pinned release before installing it.
+The build resolves `roughtime-protocol` 0.3.0 from Clojars as pinned in
+[`deps.edn`](deps.edn). Run the [JAR check](README.md#testing-a-specific-build)
+on the candidate build before installing it.
 
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 

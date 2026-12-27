@@ -44,10 +44,9 @@ for the failure and restart policy.
 
 ## Quick Start
 
-Until the coordinated release, check out the matching
-[protocol](https://github.com/Sturdy-Statistics/roughtime-protocol) branch
-alongside this repository at `../roughtime-protocol`. The server uses its
-new response API directly.
+The Clojure CLI downloads
+[roughtime-protocol 0.3.0](https://clojars.org/com.sturdystats/roughtime-protocol/versions/0.3.0)
+from Clojars on first use. Only the server checkout is needed to start the service.
 
 ### 1. Provision a fresh development checkout
 
@@ -91,12 +90,10 @@ with status 1 before the server opens logs or checks credentials. Omit
 
 In a second terminal on the **same machine**, change to the root of the
 [client checkout](https://github.com/Sturdy-Statistics/roughtime-client).
-Both repositories have a `:run` alias. The command below assumes sibling
-checkouts and a shell starting in `roughtime-server`. Substitute the
-Roughtime public key from step 2.
+Both repositories have a `:run` alias. Run the following command from
+`roughtime-client` with the Roughtime public key from step 2.
 
 ```bash
-cd ../roughtime-client
 clojure -M:run --address 127.0.0.1:2002 --protocol udp \
   --public-key "<YOUR-KEY-B64>" --version-no 0x8000000c
 ```
@@ -157,15 +154,17 @@ Building may require network access. All Roughtime probes stay on IPv4 loopback.
 
 ### Testing a specific build
 
-```sh
-# Force the adjacent ../roughtime-protocol checkout even after pinning a release.
-make -f server.mk predeploy RT_LOCAL_PROTOCOL=1
+The build clears `target/` and writes one standalone JAR.
 
-# The build clears target/ and writes one standalone JAR.
+```sh
 clojure -T:build uber &&
   jar="$(ls target/roughtime-server-*-standalone.jar)" &&
   make -f server.mk predeploy RT_JAR="$jar"
 ```
+
+For protocol development, `make -f server.mk predeploy RT_LOCAL_PROTOCOL=1`
+tests the server from source with the checkout at `../roughtime-protocol`.
+The default check uses the release pinned in `deps.edn`.
 
 ### Checking an already running server
 
