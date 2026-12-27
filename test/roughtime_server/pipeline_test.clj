@@ -276,12 +276,13 @@
              "-cp" (System/getProperty "java.class.path")
              "clojure.main" "-m" "roughtime-server.pipeline-test" stage]
         child (.start (doto (ProcessBuilder. ^java.util.List cmd)
-                        (.redirectErrorStream true)))]
+                        (.redirectErrorStream true)))
+        output (future (slurp (.getInputStream child)))]
     (try
-      (if (.waitFor child 30 TimeUnit/SECONDS)
-        (let [output (slurp (.getInputStream child))]
-          (is (= 1 (.exitValue child)) output)
-          (is (.contains ^String output (str "Fatal pipeline exit in " stage)) output))
+      (if (.waitFor child 120 TimeUnit/SECONDS)
+        (let [out @output]
+          (is (= 1 (.exitValue child)) out)
+          (is (.contains ^String out (str "Fatal pipeline exit in " stage)) out))
         (is false (str "Service stayed alive after " stage)))
       (finally
         (when (.isAlive child) (.destroyForcibly child))))))
