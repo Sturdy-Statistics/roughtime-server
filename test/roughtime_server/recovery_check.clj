@@ -39,7 +39,7 @@
 
 ;; Run each stage in a fresh JVM. Use only the test host's resource directory,
 ;; even if the checkout already contains a backup public key.
-(defn- child! [host admin-password main & args]
+(defn- run-child! [host admin-password main args]
   (let [cp (->> (str/split (System/getProperty "java.class.path") #":")
                 (map fs/absolutize)
                 (remove #{(fs/absolutize "resources")})
@@ -59,9 +59,27 @@
         output (future (slurp (.getInputStream proc)))]
     (try
       (check! (.waitFor proc 120 TimeUnit/SECONDS) "Child JVM timed out")
-      (check! (zero? (.exitValue proc)) (str "Recovery stage failed: " (first args) "\n" @output))
+      {:exit (.exitValue proc) :out @output}
       (finally
         (when (.isAlive proc) (.destroyForcibly proc))))))
+
+(defn- child! [host admin-password main & args]
+  (let [{:keys [exit out]} (run-child! host admin-password main args)]
+    (check! (zero? exit) (str "Recovery stage failed: " (first args) "\n" out))))
+
+(defn- check-missing-input! [host file diagnostic]
+  ;; Run the normal entry point with a real provisioned identity and exactly
+  ;; one missing input. Restore it before testing the next startup.
+  (let [path (fs/path host file)
+        saved (fs/path host "held-aside")]
+    (fs/move path saved)
+    (try
+      (let [{:keys [exit out]} (run-child! host nil "roughtime-server.core" [])]
+        (check! (and (= 1 exit) (str/includes? out diagnostic))
+                (str "Expected startup to identify missing " file " and exit 1"))
+        (check! (not (fs/exists? path)) (str "Startup recreated " file))
+        (println "PASS missing" file "reported at startup with exit 1"))
+      (finally (fs/move saved path)))))
 
 (defn- host! [root name]
   (let [host (fs/path root name)]
@@ -88,12 +106,15 @@
           admin (str (random-uuid))]
       (child! source admin "roughtime-server.recovery-check" "provision")
       (let [pin (:b64 (sfs/slurp-edn (fs/path source "artifacts/longterm.pub")))]
+        ;; Normal startup must also work with the admin backup kept offline.
+        (fs/move (fs/path source "secrets" offline-key) (fs/path root offline-key))
+        (check-missing-input! source resource "tempel_server_keys/backup_pub.key")
+        (check-missing-input! source "secrets/password.bytes" "Missing or unreadable server credential:")
         (child! source nil "roughtime-server.recovery-check" "probe" pin)
         (doseq [file identity-files]
           (fs/copy (fs/path source "artifacts" file) (fs/path backup file)))
         (fs/copy (fs/path source resource) (fs/path backup "backup_pub.key"))
         (fs/copy (fs/path source "secrets/password.bytes") (fs/path backup "password.bytes"))
-        (fs/copy (fs/path source "secrets" offline-key) (fs/path root offline-key))
         (fs/delete-tree source)
         (println "PASS original identity verified, source host removed")
         (install-and-probe! root backup pin "saved-password")

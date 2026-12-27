@@ -44,16 +44,15 @@ for the failure and restart policy.
 
 ## Quick Start
 
-For a local interoperability check with temporary keys, run `make -f server.mk predeploy`. See [Pre-deploy interoperability check](#pre-deploy-interoperability-check).
+### 1. Provision a fresh development checkout
 
-1. **Run the server**
-
-For a new local development checkout only, create the backup key and a
-disposable identity once. Keep the backup password separate from the
-server files. For production, follow [DEPLOY.md](DEPLOY.md#initial-deploy).
+Use a POSIX shell, a JDK and the Clojure CLI. Run these commands from the
+`roughtime-server` repository root in an interactive terminal. This creates
+a disposable local identity and requires no systemd or TPM. For production,
+follow [DEPLOY.md](DEPLOY.md#4-provision-credentials-on-a-new-server).
 
 ```bash
-mkdir -p logs resources/tempel_server_keys
+mkdir -p logs resources/tempel_server_keys &&
 mkdir -m 700 secrets artifacts &&
   (umask 077 && head -c 32 /dev/urandom > secrets/password.bytes &&
    chmod 400 secrets/password.bytes) &&
@@ -61,23 +60,49 @@ mkdir -m 700 secrets artifacts &&
   clojure -M:run --provision-identity
 ```
 
-On subsequent starts use only the normal server command.
+Enter an admin backup password when prompted. The provisioning command
+prints the public identity and exits. Save the admin password and move
+`secrets/OFFLINE_backup_keychain.enc` to secure offline storage. Leave
+`resources/tempel_server_keys/backup_pub.key` in the checkout.
+
+### 2. Start the server
+
+Run this on the first start and every subsequent start.
 
 ```bash
-clj -M:run
+clojure -M:run
 ```
 
-When the server starts up, watch the log.
-It will print the base64 public key, which you need to make requests.
+The server listens on `127.0.0.1:2002`. Copy the `:b64` value from
+`artifacts/longterm.pub` or the server's public key log entry.
 
-2. **Query it** (in a separate terminal):
+### 3. Verify a signed reply
 
-Once the server is running, you can test it on a different machine using a RoughTime client.
-If you use [ours](https://github.com/Sturdy-Statistics/roughtime-client), you can run:
+In a second terminal on the **same machine**, change to the root of the
+[client checkout](https://github.com/Sturdy-Statistics/roughtime-client).
+Both repositories have a `:run` alias. The command below assumes sibling
+checkouts and a shell starting in `roughtime-server`. Substitute the
+Roughtime public key from step 2.
 
+```bash
+cd ../roughtime-client
+clojure -M:run --address 127.0.0.1:2002 --protocol udp \
+  --public-key "<YOUR-KEY-B64>" --version-no 0x8000000c
 ```
-clj -M:run :address "127.0.0.1:2002" :protocol "udp" :public-key "<YOUR-KEY-B64>" :version-no "0x8000000c"
-```
+
+A verified response includes `:midp` and `:skew`. Stop the server with
+Ctrl-C. To check interoperability without provisioning a local identity,
+see the [temporary Go client check](#pre-deploy-interoperability-check).
+
+### Troubleshooting startup
+
+| Missing input | What to check |
+|---|---|
+| Backup public key | Bailey loads `tempel_server_keys/backup_pub.key` from the classpath. Restore the original file under `resources/` and rebuild if running a JAR. The offline private backup stays offline. |
+| Server credential | The default is `secrets/password.bytes`. Check `--tpm-secrets-dir` if configured. New setups require 32 binary bytes and file mode `0400`. |
+
+For an existing identity, follow [recovery](RECOVERY.md) before restarting.
+Generating fresh keys or a random password cannot restore that identity.
 
 ## Provisioning and recovery
 
@@ -93,7 +118,9 @@ from the server checkout to test both paths with disposable material.
 clojure -M:recovery-test
 ```
 
-The drill provisions a temporary identity, verifies a UDP response, deletes
+The drill provisions a temporary identity and checks that startup exits 1
+when either the backup public key or the credential is missing, one at a
+time. It restores each file, verifies a UDP response, deletes
 the source files and restores into fresh JVMs. It removes the original server
 password before testing offline recovery. Each reply must validate with the
 original public key. It uses real Bailey encryption and loopback UDP, and
@@ -322,7 +349,7 @@ full or closed, the sender drops the new sample and continues sending replies.
 To run the server from source:
 
 ```bash
-clj -M:run
+clojure -M:run
 ```
 
 Startup and renewal require the existing signing identity. If any file goes
