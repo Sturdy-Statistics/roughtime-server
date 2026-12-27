@@ -1,6 +1,7 @@
 (ns roughtime-server.identity-test
   (:require [babashka.fs :as fs]
             [bailey.core :as bailey]
+            [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
             [roughtime-protocol.sign :as sign]
             [roughtime-protocol.util :as u]
@@ -64,7 +65,7 @@
       (is (fs/exists? private))
       (is (not (fs/exists? public))))))
 
-(deftest startup-requires-existing-credentials
+(deftest startup-requires-existing-signing-files-and-keychain
   (with-artifacts
     (fn [_ _]
       (let [initialized? (atom false)]
@@ -74,6 +75,34 @@
           (is (thrown? clojure.lang.ExceptionInfo (#'core/init-bailey!)))
           (is (not @initialized?))
           (is (not (fs/exists? (config/tpm-password-path)))))))))
+
+(defn- with-startup-inputs [check!]
+  (fs/with-temp-dir [dir]
+    (let [opts {:artifacts-dir (str dir) :tpm-secrets-dir (str (fs/path dir "credentials"))}
+          password (fs/path dir "credentials/password.bytes")
+          backup (fs/path dir "backup_pub.key")
+          initialized? (atom false)]
+      ;; Stand-ins for the inputs checked before Bailey is allowed to start.
+      (doseq [file ["longterm.pub" "longterm.prv.bytes" "bailey-keychain.encrypted"]]
+        (spit (str (fs/path dir file)) "existing"))
+      (fs/create-dir (fs/parent password))
+      (with-redefs [config/config (constantly opts)
+                    bailey/init! (fn [_] (reset! initialized? true))
+                    io/resource (fn [resource]
+                                  (when (and (= "tempel_server_keys/backup_pub.key" resource)
+                                             (fs/exists? backup))
+                                    (io/as-url (fs/file backup))))]
+        (check! password backup)
+        (is (not @initialized?))))))
+
+(deftest missing-backup-public-resource
+  (with-startup-inputs
+    (fn [password backup]
+      (spit (str password) (apply str (repeat 32 "x")))
+      (fs/set-posix-file-permissions password "r--------")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"tempel_server_keys/backup_pub.key"
+                            (#'core/init-bailey!)))
+      (is (not (fs/exists? backup))))))
 
 (deftest refuse-to-replace-either-half-of-the-backup-keypair
   ;; Cleanup removes the offline copy from the host. The public resource

@@ -143,11 +143,8 @@
       (fs/absolutize)
       str))
 
-(defn backup-key-path []
-  (-> (artifacts-dir)
-      (fs/path "tempel_server_keys" "backup_pub.key")
-      (fs/absolutize)
-      str))
+;; Bailey loads this resource from the classpath, including inside the JAR.
+(def backup-public-resource "tempel_server_keys/backup_pub.key")
 
 (defn bailey-keychain-path []
   (-> (artifacts-dir)

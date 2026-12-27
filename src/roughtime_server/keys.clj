@@ -158,7 +158,7 @@
 (defn make-backup-key
   [{:keys [secrets-dir resources-dir] :or {resources-dir "resources"} :as opts}]
   ;; Bailey 0.0.8 checks only the offline file, which is removed at cleanup.
-  (check-identity-files! [(fs/path resources-dir "tempel_server_keys" "backup_pub.key")
+  (check-identity-files! [(fs/path resources-dir config/backup-public-resource)
                           (fs/path secrets-dir "OFFLINE_backup_keychain.enc")]
                          true)
   (bailey/generate-backup-keys! (assoc opts :force? false)))

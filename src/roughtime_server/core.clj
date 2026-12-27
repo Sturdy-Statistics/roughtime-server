@@ -1,5 +1,6 @@
 (ns roughtime-server.core
   (:require
+   [clojure.java.io :as io]
    [clojure.stacktrace :refer [print-stack-trace]]
    [clojure.core.async :as a]
    ;;
@@ -70,10 +71,17 @@
   (t/log! {:msg "Server keys rotated successfully"}))
 
 (defn- init-bailey! []
-  (keys/check-startup-identity! (:provision-identity (config/config)))
+  (let [provision? (:provision-identity (config/config))
+        resource config/backup-public-resource]
+    (keys/check-startup-identity! provision?)
+    (when-not (io/resource resource)
+      (throw (ex-info (str "Missing backup public key on the classpath: " resource ". "
+                           (if provision?
+                             "Complete backup key setup before provisioning a new identity."
+                             "Restore the original backup public key under resources/ and rebuild the JAR if applicable."))
+                      {:resource resource}))))
   (bailey/init! {:keychain-path (config/bailey-keychain-path)
-                 :read-server-password!! read-server-password!!
-                 :backup-key-path (config/backup-key-path)}))
+                 :read-server-password!! read-server-password!!}))
 
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; keys
