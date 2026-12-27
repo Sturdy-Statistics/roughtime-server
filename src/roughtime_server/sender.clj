@@ -30,7 +30,8 @@
                 batched-ns batch-queued-ns
                 worker-started-ns response-queued-ns
                 batch-size]} request]
-    (a/put!
+    ;; A stalled collector must never leave pending puts on the sender.
+    (a/offer!
      stats-ch
      { ;; throughput
       :receive-and-queue (- queued-ns received-ns)

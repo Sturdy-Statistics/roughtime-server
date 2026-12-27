@@ -238,6 +238,10 @@ The server manages over-capacity through a combination of blocking and load-shed
 1. **Back-pressure:** When the sender cannot keep up, the `response-channel` fills, blocking the Workers.  This propagates back to the Batcher.
 2. **Load Shedding:** The `request-channel` uses a **sliding buffer**.  Once the downstream stages are blocked and the buffer is full, the server shed loads by dropping the oldest uncalculated requests, ensuring the server remains responsive and processes the most recent traffic possible.
 
+The sender offers timing samples to a separate queue (`stats-queue-depth`,
+default 1,024). If the queue is full or closed, the sender drops the new
+sample and continues sending replies.
+
 ---
 
 ## Running the Server
