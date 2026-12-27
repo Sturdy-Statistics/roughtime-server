@@ -40,7 +40,7 @@
       (catch SecurityException ex (send-failed! ex)))))
 
 (defn- send-stats!
-  [stats-ch request send-start-ns dt-send]
+  [stats-ch request send-start-ns send-end-ns]
   (let [{:keys [received-ns queued-ns
                 batched-ns batch-queued-ns
                 worker-started-ns response-queued-ns
@@ -48,25 +48,24 @@
     ;; A stalled collector must never leave pending puts on the sender.
     (a/offer!
      stats-ch
-     { ;; throughput
-      :receive-and-queue (- queued-ns received-ns)
-      :batch             (quot (- batch-queued-ns batched-ns)           batch-size)
+     {:receive-and-queue (- queued-ns received-ns)
+      :rcv-queue         (- batched-ns queued-ns)
+      :batch-wait        (- batch-queued-ns batched-ns)
+      :worker-queue      (- worker-started-ns batch-queued-ns)
+      ;; Only worker processing is amortized across the batch.
       :respond           (quot (- response-queued-ns worker-started-ns) batch-size)
-      :send              dt-send
-      ;; queueing: latency but not throughput
-      :rcv-queue    (- batched-ns queued-ns)
-      :worker-queue (- worker-started-ns batch-queued-ns)
-      :snd-queue    (- send-start-ns response-queued-ns)})))
+      :snd-queue         (- send-start-ns response-queued-ns)
+      :send              (- send-end-ns send-start-ns)
+      :total             (- send-end-ns received-ns)})))
 
 (defn- send-batches!
   [{:keys [response-channel datagram-channel stats-channel]}]
   (loop []
     (when-let [batch (a/<!! response-channel)]
-      (let [send-start-ns (System/nanoTime)]
-        (doseq [{:keys [src request-length response-bytes] :as req} batch]
-          (let [t0 (System/nanoTime)]
-            (when (send-one! datagram-channel src request-length response-bytes)
-              (send-stats! stats-channel req send-start-ns (- (System/nanoTime) t0))))))
+      (doseq [{:keys [src request-length response-bytes] :as req} batch]
+        (let [send-start-ns (System/nanoTime)]
+          (when (send-one! datagram-channel src request-length response-bytes)
+            (send-stats! stats-channel req send-start-ns (System/nanoTime)))))
       (recur))))
 
 (defn- run-sender-loop! [{:keys [termination stats-channel] :as opts}]

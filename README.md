@@ -326,48 +326,30 @@ up to another 200 ms for the receiver to exit.
 
 ## Performance Notes
 
-Above about 20,000 requests/sec the server will begin load shedding.
-Below are average times in microseconds per response spent in each phase of the pipeline (sampled at 25,000 requests/sec on an M2 MacBook Air):
+The sender measures elapsed time in nanoseconds for each reply accepted by
+the UDP socket. `:total` runs from the return of the receive call through
+the end of that reply's send call. It excludes network transit.
 
-```clj
-;; 2 workers; batch of 512 → communication bound, snd-queue backs up
-{;; compute time in μs, per request
- :receive-and-queue    0.5
- :batch               12.5
- :respond             11.8
- :send                 5.3
+| Field | What it measures |
+| --- | --- |
+| `:receive-and-queue` | Checking and copying a datagram before enqueueing it |
+| `:rcv-queue` | Time until the batcher takes this request |
+| `:batch-wait` | Time from joining a batch until the batch is ready |
+| `:worker-queue` | Time until a worker starts the batch |
+| `:respond` | Elapsed worker processing time divided by the number of inputs |
+| `:snd-queue` | Time from response generation until this send starts, including earlier sends in the batch |
+| `:send` | Duration of this send |
 
- ;; queue wait time in μs
- :rcv-queue           27.9 ;; single req
- :worker-queue        54.3 ;; batch of 512
- :snd-queue          370.0 ;; batch of 512
- }
-```
+Only `:respond` divides the elapsed time by batch size. Each request waits
+for the whole batch to finish, so use the measured `:total` for latency.
+None of these wall-clock measurements directly measures CPU usage.
 
-
-```clj
-;; 1 worker; batch of 64 → CPU-bound
-{ ;; compute time in μs, per request
- :receive-and-queue  0.5
- :batch             11.9
- :respond           10.6
- :send               4.4
-
- ;; queue wait time in μs
- :rcv-queue         20.8 ;; single req
- :worker-queue      54.0 ;; batch of 64
- :snd-queue         64.2 ;; batch of 64
- }
-```
-
-### Analysis
-
-In both cases, the total compute time of ~30 μs per response implies a max throughput of ~30k req/sec.
-
-The `:respond` phase involves parsing requests and assembling responses which include Ed25519 signatures.
-This is by far the most CPU-intensive step; however, at ~12 μs, it is not the primary bottleneck.
-In theory, with 4 cores the workers could respond to >300k req/sec; however, the batcher and sender would become bottlenecks.
-A high performance server would need to speed up these steps.
+In an earlier test on an M2 MacBook Air, load shedding started above about
+20,000 requests/sec. At 25,000 requests/sec the observed `:respond` averaged
+11.8 µs per input with two workers and batches of 512, and 10.6 µs with
+one worker and batches of 64. The old `:batch` field divided waiting time
+by batch size. Including that value in a CPU cost estimate overstated the
+work done by the batcher.
 
 ### Load Shedding & Back-pressure
 

@@ -22,7 +22,8 @@
   (a/go-loop [t-start  (System/currentTimeMillis)
               n-sample 0
               sums     {:receive-and-queue 0
-                        :batch 0
+                        :batch-wait 0
+                        :total 0
                         :respond 0
                         :send 0
                         ;;

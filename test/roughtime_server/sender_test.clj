@@ -29,6 +29,26 @@
   (is (= expected-count (count (take-while some? (repeatedly #(a/poll! stats-ch))))))
   (is (= [nil stats-ch] (a/alts!! [stats-ch] :default ::still-open))))
 
+(deftest per-request-latency-and-amortized-work
+  (let [stats-ch (a/chan 1)
+        req (assoc (reply 1) :batch-size 2 :batch-queued-ns 83
+                   :worker-started-ns 90 :response-queued-ns 110)]
+    ;; This request waited 80 ns for its partner. Only the worker's 20 ns
+    ;; of processing is shared when computing the per-input cost.
+    (#'sender/send-stats! stats-ch req 120 125)
+    (is (= {:receive-and-queue 1 :rcv-queue 1 :batch-wait 80 :worker-queue 7
+            :respond 10 :snd-queue 10 :send 5 :total 124}
+           (a/poll! stats-ch)))))
+
+(deftest sender-wait-includes-earlier-sends-in-the-batch
+  (let [stats-ch (a/chan 2)
+        batch (mapv #(assoc (reply %) :batch-size 2) [1 2])]
+    (run-sender! [batch] stats-ch (constantly 1))
+    (let [first-sample (a/poll! stats-ch)
+          second-sample (a/poll! stats-ch)]
+      (is (<= (+ (:snd-queue first-sample) (:send first-sample))
+              (:snd-queue second-sample))))))
+
 (deftest stalled-stats-collector
   (let [stats-ch (a/chan 1024)
         ;; Exceed both the stats buffer and core.async's pending put limit.
