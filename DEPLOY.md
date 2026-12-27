@@ -288,6 +288,9 @@ make -f server.mk rollback-n N=1
 
 ## 8. Maintenance & Logs
 
+Follow [Update Amazon Linux 2023 and Java](OS_UPDATE.md) to patch an existing
+server while keeping the deployed JAR and signing identity in place.
+
 Standard `systemd` commands are wrapped for convenience:
 
 * View Status: `make -f server.mk server-status`

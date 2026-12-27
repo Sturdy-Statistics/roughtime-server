@@ -455,6 +455,7 @@ Once running, it should respond to valid RoughTime requests sent to that address
 ### Deployment notes
 
 The [EC2 deployment guide](DEPLOY.md) covers a mostly automated setup.
+For routine maintenance, follow [Update Amazon Linux 2023 and Java](OS_UPDATE.md).
 
 - [Provisioning](DEPLOY.md#4-provision-credentials-on-a-new-server) encrypts the server password with `systemd-creds` using automatic key selection.
 - The server listens on **loopback only** in a **strict systemd sandbox**.
