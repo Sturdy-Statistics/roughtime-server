@@ -173,7 +173,7 @@
                   core/init-bailey! (fn [])
                   core/install-new-cert! (fn [])
                   core/log-public-key (fn [])
-                  schedules/start-key-rotators! (fn [_])
+                  schedules/start-key-rotators! (fn [_] (fn []))
                   udp/run-server! (fn [_ _ termination] (assoc server :termination termination))]
       (core/-main))))
 

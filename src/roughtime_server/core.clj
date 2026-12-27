@@ -217,11 +217,16 @@
 (defn- run-service! []
   (install-new-cert!)
   (log-public-key)
-  (sch/start-key-rotators! {:rotate-bailey! rotate-bailey!
-                            :install-new-cert! (fn [_] (install-new-cert!))})
   (let [termination (promise)
+        stop-rotators! (sch/start-key-rotators!
+                        {:termination termination
+                         :rotate-bailey! rotate-bailey!
+                         :install-new-cert! (fn [_] (install-new-cert!))})
         stop! (launch termination)]
-    (add-shutdown-hook! stop!)
+    (add-shutdown-hook! (fn []
+                          (deliver termination nil)
+                          (try (stop-rotators!)
+                               (finally (stop!)))))
     (when-let [failure @termination]
       (fail-pipeline! failure))))
 

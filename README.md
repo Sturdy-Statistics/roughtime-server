@@ -307,6 +307,11 @@ Startup and renewal require the existing signing identity. If any file goes
 missing, restore the original files from backup. See [Quick Start](#quick-start)
 for a new development identity and [DEPLOY.md](DEPLOY.md) for production.
 
+The online certificate lasts eight days. The server renews it every Wednesday
+at 1 a.m. Pacific time. If renewal fails, the server logs the remaining lifetime
+and the error, keeps the current certificate and retries once an hour. After a
+successful retry it resumes the regular Wednesday schedule.
+
 ### Verifying operation
 
 By default, the server listens on:

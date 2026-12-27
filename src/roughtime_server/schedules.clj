@@ -1,6 +1,7 @@
 (ns roughtime-server.schedules
   (:require
    [chime.core :as chime]
+   [roughtime-server.supervision :as supervision]
    [taoensso.telemere :as t])
   (:import
    (java.time.temporal TemporalAdjusters)
@@ -44,25 +45,40 @@
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; key rotation
 
-(defn- start-cert-rotator!
-  [install-new-cert!]
-  (chime/chime-at
-   cert-rotate-schedule
-   install-new-cert!))
+(def ^:private retry-ms (* 60 60 1000))
 
-(defn- start-server-key-rotator!
-  [rotate-bailey!]
-  (chime/chime-at
-   server-key-rotate-schedule
-   rotate-bailey!))
+(defn- renew! [install-new-cert! termination scheduled-time]
+  ;; Chime dedicates one thread to this schedule. Keep retries serial on it,
+  ;; independent of Bailey rotation, and wake immediately on shutdown.
+  (loop []
+    (when-not (realized? termination)
+      (let [failed? (try
+                      (install-new-cert! scheduled-time)
+                      false
+                      (catch InterruptedException ex (throw ex))
+                      (catch Exception ex
+                        (t/log! {:level :error :id ::renewal-failed
+                                 :msg "Certificate renewal failed. Retrying in one hour."
+                                 :data {:exception (.getName (class ex))
+                                        :retry-ms retry-ms}})
+                        true))]
+        (when (and failed? (= ::retry (deref termination retry-ms ::retry)))
+          (recur))))))
 
 (defn start-key-rotators!
-  [{:keys [rotate-bailey! install-new-cert!]}]
-  (start-cert-rotator! install-new-cert!)
-  (start-server-key-rotator! rotate-bailey!)
-  (t/log! {:level :info
-           :id ::started-rotators
-           :msg "started key rotators"}))
+  "Start both schedules and return a function to cancel them."
+  [{:keys [rotate-bailey! install-new-cert! termination]}]
+  (let [weekly! (fn [time]
+                  (try
+                    (renew! install-new-cert! termination time)
+                    (catch Throwable ex
+                      (supervision/exited! termination :certificate-renewal ex))))
+        cert (chime/chime-at cert-rotate-schedule weekly!)
+        bailey (chime/chime-at server-key-rotate-schedule rotate-bailey!)]
+    (t/log! {:level :info :id ::started-rotators :msg "started key rotators"})
+    (fn []
+      (.close ^java.lang.AutoCloseable cert)
+      (.close ^java.lang.AutoCloseable bailey))))
 
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
