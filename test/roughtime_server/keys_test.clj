@@ -4,6 +4,7 @@
             [roughtime-protocol.config :as protocol-config]
             [roughtime-protocol.server :as protocol]
             [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.srv :as srv]
             [roughtime-protocol.util :as u]
             [roughtime-server.core :as core]
             [roughtime-server.keys :as keys]
@@ -19,6 +20,22 @@
     (at-second 1700000000
       #(keys/with-validity
          (protocol/mint-new-certificate-map (.getPrivate lt) {:expires-in-seconds 691200})))))
+
+(deftest srv-bound-to-verified-long-term-identity
+  (let [lt (sign/gen-ed25519-kp)
+        raw (sign/public-key->raw-pub32 (.getPublic lt))
+        expected (srv/srv-value raw)
+        issue #(keys/mint-verified-certificate (.getPrivate lt) (u/bytes->b64 raw) 3600)
+        current (issue)
+        renewed (issue)]
+    (is (not= (:online-prv!! current) (:online-prv!! renewed)))
+    (is (u/bytes= expected (:srv current)))
+    (is (u/bytes= expected (:srv renewed)))
+    (testing "a mismatched selector cannot be installed even if the delegation verifies"
+      (let [other (sign/public-key->raw-pub32 (.getPublic (sign/gen-ed25519-kp)))]
+        (with-redefs [protocol/mint-new-certificate-map
+                      (constantly (assoc current :srv (srv/srv-value other)))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"SRV" (issue))))))))
 
 (deftest selects-the-certificate-and-its-wire-version
   (let [version protocol-config/fiducial-version

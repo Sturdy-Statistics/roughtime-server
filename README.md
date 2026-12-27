@@ -241,6 +241,21 @@ For example, a batch of drafts `[01 08 02 08]` produces two draft-08 replies
 with one shared signature, each sent to its original requester. A batch of
 `[01 02]` produces no replies.
 
+#### Single-identity requests
+
+The server uses one long-term public key. It checks the cached
+[`SRV` identifier](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15#section-5.2)
+against `longterm.pub` at startup and every certificate renewal. Rotating
+the online key leaves the identifier unchanged.
+
+From draft 10 onward, the server answers requests with a matching or
+absent `SRV`. It silently drops unknown or malformed selectors before
+building the Merkle tree or signing. The other requests in the batch
+retain their original destinations. Earlier drafts ignore `SRV`.
+
+With the pinned protocol 0.2.1, the server makes an extra parsing pass
+to apply this check. The updated sibling protocol handles it directly.
+
 ### 4. CPU Isolation
 
 CPU-intensive work runs in a dedicated worker pool using:

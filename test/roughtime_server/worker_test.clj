@@ -3,14 +3,17 @@
             [clojure.test :refer [deftest is testing]]
             [roughtime-protocol.client :as client]
             [roughtime-protocol.compat :as compat]
+            [roughtime-protocol.packet :as packet]
             [roughtime-protocol.request :as request]
             [roughtime-protocol.server :as protocol]
             [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.tlv :as tlv]
             [roughtime-protocol.util :as u]
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
             [roughtime-server.keys :as keys]
-            [roughtime-server.worker :as worker])
+            [roughtime-server.worker :as worker]
+            [taoensso.telemere :as t])
   (:import (java.net InetSocketAddress)))
 
 (deftest response-queue-counts-batches
@@ -70,3 +73,41 @@
                                :response-bytes {:bytes (:response-bytes reply)}
                                :server-map {:public-key pub}})]
                 (is (= :ok (client/validate-response exchange)))))))))))
+
+(deftest srv-selection-preserves-destinations
+  (let [lt (sign/gen-ed25519-kp)
+        public (sign/public-key->raw-pub32 (.getPublic lt))
+        pub (u/bytes->b64 public)
+        other (sign/public-key->raw-pub32 (.getPublic (sign/gen-ed25519-kp)))
+        mint #(keys/mint-verified-certificate (.getPrivate lt) pub 3600)
+        matching (request/make-request {:public-key public})
+        unknown (request/make-request {:public-key other})
+        absent (request/make-request {})
+        malformed (-> (request/make-request-msg {})
+                      tlv/decode-rt-message
+                      (assoc "SRV" (byte-array 28))
+                      tlv/encode-rt-message
+                      packet/encode-packet)]
+    (with-redefs [core/cert (atom (mint))
+                  config/min-msg-size (constantly 1012)]
+      (doseq [[requests kept] [[[matching] [0]]
+                               [[unknown] []]
+                               [[malformed] []]
+                               [[absent] [0]]
+                               [[unknown malformed] []]
+                               [[unknown matching malformed absent] [1 3]]]]
+        (let [batch (mapv (fn [i req] {:src i :request-bytes req}) (range) requests)
+              {:keys [signals error]}
+              (t/with-signals :trap
+                (let [replies (#'worker/process-batch {:batch batch} core/respond)]
+                  (is (= kept (mapv :src replies)))
+                  (doseq [{:keys [src response-bytes]} replies]
+                    (is (= :ok (client/validate-response
+                                (client/response->exchange
+                                 {:request-bytes (requests src)
+                                  :response-bytes {:bytes response-bytes}
+                                  :server-map {:public-key pub}})))))))]
+          (is (nil? error))
+          (is (empty? signals) "An unmatched selector is a silent drop")))
+      (reset! core/cert (mint))
+      (is (= [false true] (mapv bytes? (core/respond [unknown matching])))))))

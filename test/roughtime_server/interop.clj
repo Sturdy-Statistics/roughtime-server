@@ -3,7 +3,6 @@
   (:require [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
             [roughtime-protocol.config :as protocol-config]
-            [roughtime-protocol.server :as protocol]
             [roughtime-protocol.sign :as sign]
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
@@ -80,10 +79,8 @@
 (defn- check-temporary! [cli versions]
   (let [kp (sign/gen-ed25519-kp)
         pub (:b64 (sign/format-public-key (.getPublic kp)))]
-    (reset! core/cert (keys/with-validity
-                        (protocol/mint-new-certificate-map
-                         (.getPrivate kp)
-                         {:expires-in-seconds core/online-key-lifetime-secs})))
+    (reset! core/cert (keys/mint-verified-certificate
+                       (.getPrivate kp) pub core/online-key-lifetime-secs))
     ;; Bind once and discover the assigned port, avoiding a free-port race.
     (let [receiver (udp/run-server! "127.0.0.1" 0)]
       (with-open [ch (:channel receiver)]

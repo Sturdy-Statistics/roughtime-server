@@ -10,6 +10,7 @@
    [roughtime-protocol.config :as protocol-config]
    [roughtime-protocol.endian :as endian]
    [roughtime-protocol.server :as server]
+   [roughtime-protocol.srv :as srv]
    [roughtime-protocol.time :as time]
    [roughtime-protocol.tlv :as tlv]
    [roughtime-protocol.util :as util]
@@ -97,16 +98,24 @@
     (assoc cert-map :validity-micros [start end])))
 
 (defn mint-verified-certificate
-  "Prove that the signing key can delegate under the expected public key."
+  "Bind both the delegation and the SRV selector to the configured long-term key."
   [lt!! expected-public-key expires-in-seconds]
-  (let [pub (-> expected-public-key util/b64->bytes ed/raw-pub32->public-key)
+  (let [raw (util/b64->bytes expected-public-key)
+        pub (ed/raw-pub32->public-key raw)
         version protocol-config/fiducial-version
         cert-map (server/mint-new-certificate-map
                   lt!!
                   {:expires-in-seconds expires-in-seconds})]
     (when-not (cert/verify-cert? (get cert-map version) pub {:version version})
       (throw (ex-info "Long-term signing key does not match longterm.pub" {})))
-    (with-validity cert-map)))
+    (let [expected (srv/srv-value raw)]
+      (if (contains? cert-map :srv)
+        (do
+          (when-not (util/bytes= expected (:srv cert-map))
+            (throw (ex-info "SRV does not match longterm.pub" {})))
+          (with-validity cert-map))
+        ;; Protocol 0.2.1 neither supplies nor checks SRV.
+        (with-validity (assoc cert-map :srv expected ::legacy-srv? true))))))
 
 (defn mint-certificate [expires-in-seconds]
   (let [cert-map (mint-verified-certificate (read-longterm!!)

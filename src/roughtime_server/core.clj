@@ -5,6 +5,7 @@
    [clojure.core.async :as a]
    ;;
    [roughtime-protocol.server :as s]
+   [roughtime-protocol.request :as request]
    [roughtime-protocol.util :as util]
    ;;
    [roughtime-server.config :as config]
@@ -150,15 +151,28 @@
       (let [result (generate current)]
         (when (valid-at? validity-micros (util/now-micros)) result)))))
 
+;; Temporary compatibility with protocol 0.2.1. The updated protocol
+;; performs selection during its normal parse and needs no second pass.
+(defn- legacy-selected? [packet expected min-size]
+  (try
+    (let [{:keys [version message]} (request/parse-request packet {:min-size-bytes min-size})
+          requested (get message "SRV")]
+      (or (< version 0x8000000a) (nil? requested) (util/bytes= expected requested)))
+    (catch clojure.lang.ExceptionInfo _ false)))
+
 (defn respond-single
   "make a closure around s/respond which is a single-arg function of the
   request-packet"
   ^bytes [^bytes request-packet]
   (try
     (with-signing-certificate
-      #(s/respond {:request-bytes request-packet
-                   :cert-map %
-                   :min-size-bytes (config/min-msg-size)}))
+      (fn [current]
+        (let [min-size (config/min-msg-size)]
+          (when (or (not (::keys/legacy-srv? current))
+                    (legacy-selected? request-packet (:srv current) min-size))
+            (s/respond {:request-bytes request-packet
+                        :cert-map current
+                        :min-size-bytes min-size})))))
     (catch Exception ex
       (t/log! {:level :error
                :id ::respond
@@ -171,15 +185,32 @@
            :msg "Failed to generate responses for one protocol version"
            :data {:version version :exception (.getName (class ex))}}))
 
+(defn- legacy-batch [packets current opts]
+  ;; Keep the original slots even when only one request remains. The
+  ;; original batch policy (including drafts 01 and 02) still applies.
+  (let [slots (vec (keep-indexed (fn [i packet]
+                                   (when (legacy-selected? packet (:srv current) (:min-size-bytes opts))
+                                     i))
+                                 packets))
+        n (count packets)]
+    (cond
+      (= n (count slots)) (s/batch-respond packets current opts)
+      (empty? slots) (vec (repeat n nil))
+      :else (let [replies (s/batch-respond (mapv (vec packets) slots) current opts)]
+              (reduce-kv (fn [out i pos] (assoc out pos (replies i)))
+                         (vec (repeat n nil)) slots)))))
+
 (defn respond-batch
   "make a closure around s/batch-respond which is a single-arg function of the
   batch of request-packets"
   [request-batch]
   (or (try
         (with-signing-certificate
-          #(s/batch-respond request-batch %
-                            {:min-size-bytes (config/min-msg-size)
-                             :on-batch-error log-batch-error}))
+          (fn [current]
+            (let [respond (if (::keys/legacy-srv? current) legacy-batch s/batch-respond)]
+              (respond request-batch current
+                       {:min-size-bytes (config/min-msg-size)
+                        :on-batch-error log-batch-error}))))
         (catch Exception ex
           (t/log! {:level :error :id ::batch-respond :error ex})
           nil))
