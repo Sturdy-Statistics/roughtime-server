@@ -27,7 +27,7 @@
     (command! dir "sudo"
               "case \"$1\" in
                  install) mkdir -p \"${@: -1}\" ;;
-                 test|chmod|systemd-creds|mktemp|mv|ln|rm|rmdir) \"$@\" ;;
+                 test|cmp|chmod|systemd-creds|mktemp|mv|ln|rm|rmdir) \"$@\" ;;
                  *) exit 99 ;;
                esac")
     (command! dir "systemd-creds"
@@ -132,6 +132,20 @@
       (is (pos? (:exit (run! "reseal-secrets" "EXPECTED_PUBKEY=trusted"))))
       (is (= "existing" (slurp (fs/file dir credential))))
       (is (= ["password.bytes.cred"] (mapv fs/file-name (fs/list-dir (fs/path dir "etc"))))))))
+
+(deftest staged-password-must-match-the-installed-identity
+  (with-checkout
+    (fn [dir run!]
+      (stage! dir)
+      (put! dir password original)
+      (let [reseal! #(run! "reseal-secrets" "EXPECTED_PUBKEY=trusted")]
+        (doseq [file ["longterm.pub" "longterm.prv.bytes"]]
+          (put! dir (str "artifacts/" file) "restored"))
+        (put! dir "artifacts/bailey-keychain.encrypted" "still uses the previous password")
+        (is (pos? (:exit (reseal!))))
+        (is (= "existing" (slurp (fs/file dir credential))))
+        (put! dir "artifacts/bailey-keychain.encrypted" "restored")
+        (is (zero? (:exit (reseal!))))))))
 
 (deftest show-recovery-command-in-bootstrap-help
   (with-checkout

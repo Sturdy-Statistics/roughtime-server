@@ -9,6 +9,7 @@ PASSWORD      := $(SECRETS_DIR)/$(PASSWORD_NAME)
 INSTALLED_PASSWORD := $(DEST_DIR)/$(PASSWORD_NAME).cred
 BACKUP_PUB := resources/tempel_server_keys/backup_pub.key
 BACKUP_PRV := $(SECRETS_DIR)/OFFLINE_backup_keychain.enc
+IDENTITY_FILES := bailey-keychain.encrypted longterm.prv.bytes longterm.pub
 
 # Stage under the root-only destination, then check the round trip before
 # publishing. First install uses a hard link to refuse an existing name.
@@ -29,8 +30,7 @@ secrets: check-tools ## Provision a new server once. Displays the generated pass
 	@if [ -e "$(BACKUP_PUB)" ] || [ -L "$(BACKUP_PUB)" ]; then \
 	  echo "Refusing to replace $(BACKUP_PUB)" >&2; exit 1; \
 	fi
-	@for path in "$(INSTALLED_PASSWORD)" "$(ARTIFACTS_DIR)/bailey-keychain.encrypted" \
-	             "$(ARTIFACTS_DIR)/longterm.prv.bytes" "$(ARTIFACTS_DIR)/longterm.pub"; do \
+	@for path in "$(INSTALLED_PASSWORD)" $(foreach file,$(IDENTITY_FILES),"$(ARTIFACTS_DIR)/$(file)"); do \
 	  sudo test ! -e "$$path" && sudo test ! -L "$$path" || \
 	    { echo "Cannot confirm $$path is absent. Use recovery for an existing server." >&2; exit 1; }; \
 	done
@@ -59,6 +59,12 @@ reseal-secrets overwrite-secrets:
 	@cmp -s "$(BACKUP_PUB)" "$(SECRETS_DIR)/backup_pub.key" || \
 	  { echo "Restore the matching $(BACKUP_PUB) before rebuilding" >&2; exit 1; }
 	@clojure -M:recovery verify "$(SECRETS_DIR)" "$(EXPECTED_PUBKEY)"
+	@for file in $(IDENTITY_FILES); do \
+	  path="$(ARTIFACTS_DIR)/$$file"; \
+	  if sudo test ! -e "$$path" && sudo test ! -L "$$path"; then continue; fi; \
+	  sudo test ! -L "$$path" && sudo test -f "$$path" && sudo cmp -s "$$path" "$(SECRETS_DIR)/$$file" || \
+	    { echo "Installed $$file differs from the verified recovery set" >&2; exit 1; }; \
+	done
 	@sudo test ! -d "$(INSTALLED_PASSWORD)" || { echo "Invalid credential destination" >&2; exit 1; }
 	@$(call seal-password,mv -f)
 	@echo "Verified identity and resealed $(INSTALLED_PASSWORD)"
@@ -70,8 +76,7 @@ clean-secrets: ## Remove only the known temporary files from the default staging
 	  echo "Refusing to clean a custom or symlinked staging directory" >&2; exit 1; \
 	fi; \
 	if [ -d "$(SECRETS_DIR)" ]; then \
-	  for name in password.bytes OFFLINE_backup_keychain.enc backup_pub.key \
-	              bailey-keychain.encrypted longterm.pub longterm.prv.bytes; do \
+	  for name in password.bytes OFFLINE_backup_keychain.enc backup_pub.key $(IDENTITY_FILES); do \
 	    file="$(SECRETS_DIR)/$$name"; \
 	    if [ -f "$$file" ] && [ ! -L "$$file" ]; then \
 	      if command -v shred >/dev/null; then shred -uf "$$file"; else rm -f "$$file"; fi; \
