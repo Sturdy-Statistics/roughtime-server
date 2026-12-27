@@ -4,6 +4,14 @@
    [babashka.fs :as fs]
    [taoensso.telemere :as t]))
 
+(def receive-buffer-size 4096)
+(def ietf-header-size 12)
+(def min-packet-size 1024)
+
+(def ^:private min-message-limit (- min-packet-size ietf-header-size))
+;; A full read may be truncated. Reserve one aligned word beyond the largest packet.
+(def ^:private max-message-limit (- receive-buffer-size ietf-header-size 4))
+
 (def ^:private defaults
   { ;; server
    :port           2002
@@ -13,7 +21,7 @@
    :max-batch-size 256
    :flush-ms       100
    ;; size policy
-   :min-msg-size  1012
+   :min-msg-size  min-message-limit
    :max-msg-size  2048
    ;; queues
    :request-queue-depth  16384  ;; individual datagrams
@@ -40,11 +48,11 @@
     :provision-identity {:coerce :boolean :desc "Create a new signing identity once and exit"}
     ;; workers
     :num-workers     {:coerce :long   :desc "Number of Worker Threads"     :validate pos-long?}
-    :max-batch-size  {:coerce :long   :desc "Max Batch Size for Responses" :validate pos-long?}
+    :max-batch-size  {:coerce :long   :desc "Requests per batch (1 to 1024)" :validate pos-long?}
     :flush-ms        {:coerce :long   :desc "Batch wait from first request (ms)" :validate pos-long?}
     ;; size policy
-    :min-msg-size    {:coerce :long   :desc "Minimum size for RT *Message*" :validate pos-long?}
-    :max-msg-size    {:coerce :long   :desc "Maximum size for RT *Message*" :validate pos-long?}
+    :min-msg-size    {:coerce :long   :desc "Minimum message bytes without header (aligned, at least 1012)" :validate pos-long?}
+    :max-msg-size    {:coerce :long   :desc "Maximum message bytes without header (aligned, at most 4080)" :validate pos-long?}
     ;; queues
     :request-queue-depth  {:coerce :long :desc "Queued datagrams before batching" :validate pos-long?}
     :batch-queue-depth    {:coerce :long :desc "Request batches awaiting workers" :validate pos-long?}
@@ -82,6 +90,23 @@
       (throw (ex-info "config not initialized"
                       {:hint "Call (config/load! args)"}))))
 
+(defn- size-error [{:keys [min-msg-size max-msg-size max-batch-size]}]
+  (cond
+    (< min-msg-size min-message-limit)
+    (str "--min-msg-size must be at least " min-message-limit " bytes")
+    (> max-msg-size max-message-limit)
+    (str "--max-msg-size must be at most " max-message-limit
+         " bytes to leave room for the IETF header and detect truncation")
+    (> min-msg-size max-msg-size)
+    "--min-msg-size must not exceed --max-msg-size"
+    (not (zero? (mod min-msg-size 4)))
+    "--min-msg-size must be a multiple of 4 bytes"
+    (not (zero? (mod max-msg-size 4)))
+    "--max-msg-size must be a multiple of 4 bytes"
+    ;; The next Google proof level would grow a 1000-byte reply to 1064 bytes.
+    (> max-batch-size 1024)
+    "--max-batch-size must be at most 1024 to fit Google replies into minimum-size requests"))
+
 (defn parse!
   "Parse argv with babashka.cli, apply defaults & validation, and return
   the final opts map."
@@ -97,6 +122,8 @@
       (t/stop-handlers!)
       (System/exit 0))
 
+    (when-let [error (size-error opts)]
+      (print-errors! [error]))
     opts))
 
 (defn load!

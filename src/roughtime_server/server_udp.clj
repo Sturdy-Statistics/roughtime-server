@@ -11,16 +11,22 @@
 
 (set! *warn-on-reflection* true)
 
+(def ^:private ietf-magic
+  ;; Read both the constant and the receive buffer in ByteBuffer's default order.
+  (.getLong (ByteBuffer/wrap (.getBytes "ROUGHTIM" "US-ASCII"))))
+
 (defn- read-request-packet
-  "Read a UDP request and return as a byte[].  Drop requests larger than 2048 bytes."
+  "Check the datagram floor and message bounds before allocating a copy.
+  A full buffer may have lost the tail of a larger datagram."
   ^bytes [^ByteBuffer buf {:keys [min-size max-size]}]
-  (.flip buf) ;; switch buf from write to read mode
+  (.flip buf)
   (let [n (.remaining buf)]
-    ;; don't bother processing small or large requests
-    (when (<= min-size n max-size)
-      (let [ba (byte-array n)]
-        (.get buf ba 0 n)
-        ba))))
+    (when (and (<= config/min-packet-size n) (< n (.capacity buf)))
+      (let [header (if (= ietf-magic (.getLong buf 0)) config/ietf-header-size 0)]
+        (when (<= min-size (- n header) max-size)
+          (let [ba (byte-array n)]
+            (.get buf ba)
+            ba))))))
 
 (defn- queue-next-request
   "Read next request.  If successful, put on the `request-channel`.  Puts a map with keys
@@ -65,7 +71,8 @@
 (defn- run-receiver! [^DatagramChannel ch request-channel termination]
   (try
     (supervision/run-stage! termination :receiver
-                            #(run-server-loop! ch (ByteBuffer/allocateDirect 4096) request-channel))
+                            #(run-server-loop! ch (ByteBuffer/allocateDirect config/receive-buffer-size)
+                                               request-channel))
     (finally
       (try (.close ch) (catch Exception _))
       (a/close! request-channel))))

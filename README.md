@@ -221,6 +221,25 @@ When overloaded:
 - The request channel may drop requests (using `sliding-buffer`), and
 - The kernel socket buffer may drop packets
 
+#### Request size limits
+
+`--min-msg-size` and `--max-msg-size` count message bytes, excluding the
+12-byte IETF header. Google sends a bare message. Both formats require at
+least 1,024 bytes in the UDP payload. With the defaults, the server accepts
+the following sizes.
+
+| Format | Message bytes | UDP payload bytes |
+| --- | ---: | ---: |
+| Google | 1,024–2,048 | 1,024–2,048 |
+| IETF | 1,012–2,048 | 1,024–2,060 |
+
+Both limits must be multiples of four between 1,012 and 4,080 inclusive.
+The minimum can equal the maximum. The largest permitted IETF packet is
+4,092 bytes, leaving four bytes free in the fixed 4,096-byte receive buffer.
+The receiver drops full buffers because the datagram may have been truncated.
+It checks sizes before copying requests into the queue. Invalid size settings
+stop startup with exit status 1.
+
 ### 3. Batching
 
 RoughTime responses have a large fixed cost (~30 μs) and a small per-request cost (~4 μs).
@@ -231,6 +250,11 @@ request queue. That datagram starts a single `flush-ms` interval (default
 interval expires, the batch reaches `max-batch-size` (default 256), or the
 input closes, whichever comes first. Two requests arriving within that
 interval can share a batch even under light load.
+
+`--max-batch-size` accepts 1 to 1,024 requests. The server rejects larger
+values at startup. At 1,024 Google requests, each reply takes 1,000 bytes.
+One more request would add a 64-byte proof level and exceed the 1,024-byte
+minimum request size. The sender still checks each reply against its request.
 
 **Drafts 01 and 02 are single-request only.** Each distinct nonce would require
 a separate signature. When the batch contains two or more datagrams, the

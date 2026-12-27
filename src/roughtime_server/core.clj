@@ -151,13 +151,18 @@
       (let [result (generate current)]
         (when (valid-at? validity-micros (util/now-micros)) result)))))
 
-;; Temporary compatibility with protocol 0.2.1. The updated protocol
-;; performs selection during its normal parse and needs no second pass.
-(defn- legacy-selected? [packet expected min-size]
+(defn- message-limits []
+  {:min-size-bytes (config/min-msg-size) :max-size-bytes (config/max-msg-size)})
+
+;; Protocol 0.2.1 lacks the packet floor, message ceiling and SRV check.
+;; The updated protocol applies all three in its normal request parser and responder.
+(defn- legacy-selected? [^bytes packet expected opts]
   (try
-    (let [{:keys [version message]} (request/parse-request packet {:min-size-bytes min-size})
+    (let [{:keys [version message message-len]} (request/parse-request packet opts)
           requested (get message "SRV")]
-      (or (< version 0x8000000a) (nil? requested) (util/bytes= expected requested)))
+      (and (>= (alength packet) config/min-packet-size)
+           (<= message-len (:max-size-bytes opts))
+           (or (< version 0x8000000a) (nil? requested) (util/bytes= expected requested))))
     (catch clojure.lang.ExceptionInfo _ false)))
 
 (defn respond-single
@@ -167,12 +172,10 @@
   (try
     (with-signing-certificate
       (fn [current]
-        (let [min-size (config/min-msg-size)]
+        (let [limits (message-limits)]
           (when (or (not (::keys/legacy-srv? current))
-                    (legacy-selected? request-packet (:srv current) min-size))
-            (s/respond {:request-bytes request-packet
-                        :cert-map current
-                        :min-size-bytes min-size})))))
+                    (legacy-selected? request-packet (:srv current) limits))
+            (s/respond (assoc limits :request-bytes request-packet :cert-map current))))))
     (catch Exception ex
       (t/log! {:level :error
                :id ::respond
@@ -189,7 +192,7 @@
   ;; Keep the original slots even when only one request remains. The
   ;; original batch policy (including drafts 01 and 02) still applies.
   (let [slots (vec (keep-indexed (fn [i packet]
-                                   (when (legacy-selected? packet (:srv current) (:min-size-bytes opts))
+                                   (when (legacy-selected? packet (:srv current) opts)
                                      i))
                                  packets))
         n (count packets)]
@@ -208,9 +211,7 @@
         (with-signing-certificate
           (fn [current]
             (let [respond (if (::keys/legacy-srv? current) legacy-batch s/batch-respond)]
-              (respond request-batch current
-                       {:min-size-bytes (config/min-msg-size)
-                        :on-batch-error log-batch-error}))))
+              (respond request-batch current (assoc (message-limits) :on-batch-error log-batch-error)))))
         (catch Exception ex
           (t/log! {:level :error :id ::batch-respond :error ex})
           nil))

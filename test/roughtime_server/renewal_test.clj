@@ -76,7 +76,7 @@
         packet (byte-array 1)]
     (with-redefs [core/cert (atom {:validity-micros [start end]})
                   u/now-micros (fn ^long [] @now)
-                  config/min-msg-size (constantly 1)
+                  config/config (constantly (config/parse! []))
                   protocol/respond (fn [_] (swap! calls inc) packet)
                   protocol/batch-respond (fn [packets _ _] (swap! calls inc) packets)]
       (doseq [us [start (dec end)]]
@@ -100,7 +100,7 @@
         packet (byte-array 1)]
     (with-redefs [core/cert (atom {:validity-micros [0 100]})
                   u/now-micros (fn ^long [] @now)
-                  config/min-msg-size (constantly 1)
+                  config/config (constantly (config/parse! []))
                   protocol/respond (fn [_] (reset! now 100) packet)
                   protocol/batch-respond (fn [packets _ _] (reset! now 100) packets)]
       (is (= [nil] (core/respond [packet])))

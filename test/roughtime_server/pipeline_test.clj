@@ -140,7 +140,7 @@
     (let [reject (fn [& _] (throw (ex-info "invalid request" {})))
           packet (byte-array 1)]
       (with-redefs [core/cert (atom {:validity-micros [0 Long/MAX_VALUE]})
-                    config/min-msg-size (constantly 1)
+                    config/config (constantly (config/parse! []))
                     protocol/respond reject
                     protocol/batch-respond reject]
         (is (= [nil] (core/respond [packet])))

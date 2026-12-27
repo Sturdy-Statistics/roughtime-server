@@ -56,7 +56,7 @@
         pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))]
     (with-redefs [core/cert (atom (keys/with-validity
                                    (protocol/mint-new-certificate-map (.getPrivate lt))))
-                  config/min-msg-size (constantly 1012)]
+                  config/config (constantly (config/parse! []))]
       (doseq [[drafts kept] [[[1] [0]]
                              [[2] [0]]
                              [[1 2 1 2] []]
@@ -89,7 +89,7 @@
                       tlv/encode-rt-message
                       packet/encode-packet)]
     (with-redefs [core/cert (atom (mint))
-                  config/min-msg-size (constantly 1012)]
+                  config/config (constantly (config/parse! []))]
       (doseq [[requests kept] [[[matching] [0]]
                                [[unknown] []]
                                [[malformed] []]
