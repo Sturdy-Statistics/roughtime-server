@@ -18,19 +18,7 @@
 (defn- eight-day-delegation []
   (let [lt (sign/gen-ed25519-kp)]
     (at-second 1700000000
-      #(keys/with-validity
-         (protocol/mint-new-certificate-map (.getPrivate lt) {:expires-in-seconds 691200})))))
-
-(deftest prefer-the-protocol-signing-window
-  (let [certs (eight-day-delegation)
-        window [1700000000000000 1700691200000000]
-        shorter (update window 1 dec)]
-    (testing "A stricter protocol deadline must not be extended by decoding the wire times"
-      (let [supplied (assoc certs :validity-micros shorter)]
-        (is (= shorter (:validity-micros (keys/with-validity supplied))))))
-    (testing "Protocol 0.2.1 supplies only the encoded delegations"
-      (let [legacy (dissoc certs :validity-micros)]
-        (is (= window (:validity-micros (keys/with-validity legacy))))))))
+      #(protocol/mint-new-certificate-map (.getPrivate lt) {:expires-in-seconds 691200}))))
 
 (deftest srv-bound-to-verified-long-term-identity
   (let [lt (sign/gen-ed25519-kp)
@@ -42,10 +30,14 @@
     (is (not= (:online-prv!! current) (:online-prv!! renewed)))
     (is (u/bytes= expected (:srv current)))
     (is (u/bytes= expected (:srv renewed)))
-    (testing "a mismatched selector cannot be installed even if the delegation verifies"
-      (let [other (sign/public-key->raw-pub32 (.getPublic (sign/gen-ed25519-kp)))]
+    (testing "verification preserves the signing window supplied by the protocol"
+      (let [shorter (update (:validity-micros current) 1 dec)]
         (with-redefs [protocol/mint-new-certificate-map
-                      (constantly (assoc current :srv (srv/srv-value other)))]
+                      (constantly (assoc current :validity-micros shorter))]
+          (is (= shorter (:validity-micros (issue)))))))
+    (testing "a missing or mismatched selector cannot be installed even if the delegation verifies"
+      (doseq [invalid [(dissoc current :srv) (assoc current :srv (byte-array 32))]]
+        (with-redefs [protocol/mint-new-certificate-map (constantly invalid)]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"SRV" (issue))))))))
 
 (deftest selects-the-certificate-and-its-wire-version

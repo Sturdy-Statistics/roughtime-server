@@ -7,6 +7,7 @@
             [roughtime-server.core :as core]
             [roughtime-server.keys :as keys]
             [roughtime-server.schedules :as schedules]
+            [roughtime-server.stats :as stats]
             [taoensso.telemere :as t])
   (:import (java.time Instant)))
 
@@ -77,8 +78,12 @@
     (with-redefs [core/cert (atom {:validity-micros [start end]})
                   u/now-micros (fn ^long [] @now)
                   config/config (constantly (config/parse! []))
-                  protocol/respond (fn [_] (swap! calls inc) packet)
-                  protocol/batch-respond (fn [packets _ _] (swap! calls inc) packets)]
+                  protocol/respond (fn [_]
+                                     (swap! calls inc)
+                                     {:replies [packet] :rejected 0 :response-failed 0})
+                  protocol/batch-respond (fn [packets _ _]
+                                           (swap! calls inc)
+                                           {:replies packets :rejected 0 :response-failed 0})]
       (doseq [us [start (dec end)]]
         (reset! now us)
         (is (= [packet] (core/respond [packet])))
@@ -94,18 +99,23 @@
       (is (= [packet] (core/respond [packet]))))))
 
 (deftest discard-replies-that-cross-the-deadline
-  ;; The published protocol predates midpoint checks. Even with that version,
-  ;; never enqueue a reply that finished after the signing window closed.
+  ;; A valid midpoint can still be followed by expiry before the batch finishes.
   (let [now (atom 99)
+        counters (stats/counters)
         packet (byte-array 1)]
     (with-redefs [core/cert (atom {:validity-micros [0 100]})
                   u/now-micros (fn ^long [] @now)
                   config/config (constantly (config/parse! []))
-                  protocol/respond (fn [_] (reset! now 100) packet)
-                  protocol/batch-respond (fn [packets _ _] (reset! now 100) packets)]
+                  protocol/respond (fn [_]
+                                     (reset! now 100)
+                                     {:replies [packet] :rejected 0 :response-failed 0})
+                  protocol/batch-respond (fn [_ _ _]
+                                           (reset! now 100)
+                                           {:replies [packet nil] :rejected 1 :response-failed 0})]
       (is (= [nil] (core/respond [packet])))
       (reset! now 99)
-      (is (= [nil nil] (core/respond [packet packet]))))))
+      (is (= [nil nil] (core/respond [packet packet] counters)))
+      (is (= [0 2] ((juxt :rejected :response-failed) (stats/snapshot counters)))))))
 
 (deftest renewal-checks-the-current-certificate-at-installation
   ;; The replacement is valid in every case. Move the clock during minting

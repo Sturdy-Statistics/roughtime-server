@@ -44,6 +44,11 @@ for the failure and restart policy.
 
 ## Quick Start
 
+Until the coordinated release, check out the matching
+[protocol](https://github.com/Sturdy-Statistics/roughtime-protocol) branch
+alongside this repository at `../roughtime-protocol`. The server uses its
+new response API directly.
+
 ### 1. Provision a fresh development checkout
 
 Use a POSIX shell, a JDK and the Clojure CLI. Run these commands from the
@@ -143,7 +148,7 @@ make -f server.mk predeploy
 ```
 
 The target runs the UDP pipeline on an OS-assigned port on `127.0.0.1`, with a fresh in-memory signing identity.
-It uses the protocol dependency pinned in `deps.edn` and stops the temporary server even if a probe fails.
+It uses the protocol dependency in `deps.edn` and stops the temporary server even if a probe fails.
 It skips Bailey, TPM provisioning, key rotation and nginx. It leaves your running service and deployment files alone.
 
 You need Make, the Clojure CLI and Go. The first run builds [Tanner Ryan's roughtime-debug v1.28.5](https://github.com/tannerryan/roughtime/tree/v1.28.5/cmd/roughtime-debug) under `target/interop/`.
@@ -153,7 +158,7 @@ Building may require network access. All Roughtime probes stay on IPv4 loopback.
 ### Testing a specific build
 
 ```sh
-# Use the adjacent ../roughtime-protocol checkout while developing a fix.
+# Force the adjacent ../roughtime-protocol checkout even after pinning a release.
 make -f server.mk predeploy RT_LOCAL_PROTOCOL=1
 
 # The build clears target/ and writes one standalone JAR.
@@ -184,9 +189,7 @@ The probes run sequentially, including drafts 01 and 02. A pass for either
 draft covers a single request. The [offline worker test](test/roughtime_server/worker_test.clj)
 checks mixed batches and reply destinations.
 
-With `roughtime-protocol` 0.2.0 or 0.2.1, expect five passes and six failures.
-Google reports a ten-microsecond radius, draft 02 fails Merkle verification, and drafts 01, 03, 04 and 06 fail the calendar check.
-These failures keep the command's exit status nonzero.
+Expect all 11 probes to pass on a full run.
 
 For diagnosis, restrict the versions or show the Go client's full output. A subset only reports on the selected versions.
 
@@ -291,8 +294,12 @@ absent `SRV`. It silently drops unknown or malformed selectors before
 building the Merkle tree or signing. The other requests in the batch
 retain their original destinations. Earlier drafts ignore `SRV`.
 
-With the pinned protocol 0.2.1, the server makes an extra parsing pass
-to apply this check. The updated sibling protocol handles it directly.
+The protocol parses each request once and returns a reply slot for each
+destination, plus counts of rejections and response failures. A missing
+delegation or an out-of-window midpoint affects only eligible requests
+for that version. Workers check the same certificate before and after
+processing. If it expires during processing, they discard the whole
+batch and count each request once as a response failure.
 
 ### 4. CPU Isolation
 

@@ -3,6 +3,11 @@
 This guide covers deploying the server to an Amazon Linux 2023 instance.
 It *may* work on other RHEL-based instances, but this has not been tested.
 
+**Before deploying this branch**, publish the matching protocol release
+and pin it in `deps.edn`. The temporary `:local/root` dependency expects a
+sibling checkout on the build host. Run the [JAR check](README.md#testing-a-specific-build)
+with the pinned release before installing it.
+
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 
 This deployment uses systemd credentials and sandboxing, with TPM 2.0

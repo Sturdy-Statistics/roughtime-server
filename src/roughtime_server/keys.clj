@@ -8,11 +8,8 @@
    [roughtime-protocol.sign :as ed]
    [roughtime-protocol.cert :as cert]
    [roughtime-protocol.config :as protocol-config]
-   [roughtime-protocol.endian :as endian]
    [roughtime-protocol.server :as server]
    [roughtime-protocol.srv :as srv]
-   [roughtime-protocol.time :as time]
-   [roughtime-protocol.tlv :as tlv]
    [roughtime-protocol.util :as util]
    ;;
    [roughtime-server.config :as config]
@@ -81,23 +78,6 @@
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; new certificate
 
-(defn- delegation [certificate]
-  (-> certificate tlv/decode-rt-message (get "DELE") tlv/decode-rt-message))
-
-(defn with-validity
-  "Keep the protocol's signing window. Reconstruct it for protocol 0.2.1."
-  [cert-map]
-  (if (contains? cert-map :validity-micros)
-    cert-map
-    (let [google (delegation (get cert-map 0))
-          ietf (delegation (get cert-map protocol-config/fiducial-version))
-          micros (fn [dele tag] (long (endian/uint64-le->bigint (get dele tag))))
-          start (max (micros google "MINT") (* 1000000 (micros ietf "MINT")))
-          end (min (micros google "MAXT") (* 1000000 (micros ietf "MAXT")))]
-      (when-not (< start end)
-        (throw (ex-info "No common online certificate validity interval" {})))
-      (assoc cert-map :validity-micros [start end]))))
-
 (defn mint-verified-certificate
   "Bind both the delegation and the SRV selector to the configured long-term key."
   [lt!! expected-public-key expires-in-seconds]
@@ -109,14 +89,9 @@
                   {:expires-in-seconds expires-in-seconds})]
     (when-not (cert/verify-cert? (get cert-map version) pub {:version version})
       (throw (ex-info "Long-term signing key does not match longterm.pub" {})))
-    (let [expected (srv/srv-value raw)]
-      (if (contains? cert-map :srv)
-        (do
-          (when-not (util/bytes= expected (:srv cert-map))
-            (throw (ex-info "SRV does not match longterm.pub" {})))
-          (with-validity cert-map))
-        ;; Protocol 0.2.1 neither supplies nor checks SRV.
-        (with-validity (assoc cert-map :srv expected ::legacy-srv? true))))))
+    (when-not (util/bytes= (srv/srv-value raw) (:srv cert-map))
+      (throw (ex-info "SRV does not match longterm.pub" {})))
+    cert-map))
 
 (defn mint-certificate [expires-in-seconds]
   (let [cert-map (mint-verified-certificate (read-longterm!!)
@@ -127,24 +102,14 @@
              :msg "minted new certificate"})
     cert-map))
 
-(defn- legacy-expiration [certificate]
-  ;; Protocol 0.2.0 and 0.2.1 leave MAXT as bytes. Their fiducial version
-  ;; encodes Unix seconds. Remove this path once the versioned API is pinned.
-  (let [exp (-> certificate delegation (get "MAXT") endian/uint64-le->bigint)
-        now (util/now-seconds)]
-    {:now now :exp exp :expires-in (time/format-duration (- exp now))}))
-
 (defn check-cert-expiration
-  "All delegations minted together share an expiry. Read the fiducial version."
+  "Report expiration using the fiducial version's delegation."
   [cert-map]
   (let [version protocol-config/fiducial-version
         certificate (get cert-map version)]
     (when-not (bytes? certificate)
       (throw (ex-info "Missing online certificate" {:version version})))
-    (try
-      (cert/check-cert-expiration certificate {:version version})
-      (catch clojure.lang.ArityException _
-        (legacy-expiration certificate)))))
+    (cert/check-cert-expiration certificate {:version version})))
 
 (defn make-secrets []
   (check-identity-files! [(longterm-path) (public-lt-path)] true)

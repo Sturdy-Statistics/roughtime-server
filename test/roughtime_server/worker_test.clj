@@ -56,8 +56,7 @@
 (deftest single-request-only-drafts
   (let [lt (sign/gen-ed25519-kp)
         pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))]
-    (with-redefs [core/cert (atom (keys/with-validity
-                                   (protocol/mint-new-certificate-map (.getPrivate lt))))
+    (with-redefs [core/cert (atom (protocol/mint-new-certificate-map (.getPrivate lt)))
                   config/config (constantly (config/parse! []))]
       (doseq [[drafts kept] [[[1] [0]]
                              [[2] [0]]
@@ -125,7 +124,14 @@
         junk (byte-array 1024)
         check (fn [packets expected rejected failed]
                 (let [counters (stats/counters)
-                      replies (core/respond packets counters)]
+                      parse request/parse-request
+                      calls (atom 0)
+                      replies (with-redefs [request/parse-request
+                                            (fn [packet opts]
+                                              (swap! calls inc)
+                                              (parse packet opts))]
+                                (core/respond packets counters))]
+                  (is (<= @calls (count packets)) "Classifying outcomes must not reparse requests")
                   (is (= expected (mapv bytes? replies)))
                   (is (= [rejected failed]
                          ((juxt :rejected :response-failed) (stats/snapshot counters))))))]
@@ -142,10 +148,9 @@
                 window (:validity-micros cert)]
             (with-redefs [srep/srep-bytes
                           (fn [root opts]
-                            (if (= 0x8000000c (:version opts))
-                              (throw (ex-info "Outside signing window"
-                                              {:validity-micros window :midpoint-micros (second window)}))
-                              (build root opts)))]
+                            (build root (if (= 0x8000000c (:version opts))
+                                          (assoc opts :midp (quot (second window) 1000000))
+                                          opts)))]
               (check [valid] [false] 0 1)
               (check [valid foreign early junk google valid]
                      [false false false false true false] 3 2)))
