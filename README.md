@@ -151,9 +151,12 @@ When overloaded:
 
 RoughTime responses have a large fixed cost (~30 μs) and a small per-request cost (~4 μs).
 
-The batcher collects datagrams until it reaches `max-batch-size` (default 256)
-or the input is idle for `flush-ms` (default 100 ms). Two requests arriving
-within that interval can share a batch even under light load.
+The batcher waits without a timer until it takes the first datagram from the
+request queue. That datagram starts a single `flush-ms` interval (default
+100 ms). Later arrivals do not extend it. The batcher flushes when the
+interval expires, the batch reaches `max-batch-size` (default 256), or the
+input closes, whichever comes first. Two requests arriving within that
+interval can share a batch even under light load.
 
 **Drafts 01 and 02 are single-request only.** Each distinct nonce would require
 a separate signature. When the batch contains two or more datagrams, the

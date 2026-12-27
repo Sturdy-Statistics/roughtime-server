@@ -5,31 +5,29 @@
 
 (set! *warn-on-reflection* true)
 
-(defn- run-batcher-loop!
-  [{:keys [request-channel
-           batch-channel
-           max-batch
-           flush-ms]}]
-  (loop [batch []]
-    (let [[v ch] (if (>= (count batch) max-batch)
-                   [::flush ::flush]
-                   (let [t (a/timeout flush-ms)]
-                     (a/alts!! [request-channel t] :priority true)))]
-      (cond
-        (= ch request-channel)
-        (if (nil? v)
-          ;; input closed → flush and close
-          (do
-            (when (seq batch) (a/>!! batch-channel {:batch batch :batch-queued-ns (System/nanoTime)}))
-            (a/close! batch-channel))
-          ;; received a request → append to batch
-          (recur (conj batch (assoc v :batched-ns (System/nanoTime)))))
+(defn- pull-batch [first-req request-channel max-batch flush-ms]
+  ;; Give an expired deadline priority even when requests are always ready.
+  (let [ports (when (> max-batch 1)
+                [(a/timeout flush-ms) request-channel])]
+    (loop [batch [] req first-req]
+      (let [batch (conj batch (assoc req :batched-ns (System/nanoTime)))]
+        (if (>= (count batch) max-batch)
+          batch
+          ;; Both timeout and input closure yield nil and flush this batch.
+          (if-let [next-req (first (a/alts!! ports :priority true))]
+            (recur batch next-req)
+            batch))))))
 
-        ;; timeout or ::flush → flush and recur
-        :else
-        (do
-          (when (seq batch) (a/>!! batch-channel {:batch batch :batch-queued-ns (System/nanoTime)}))
-          (recur []))))))
+(defn- run-batcher-loop!
+  [{:keys [request-channel batch-channel max-batch flush-ms]}]
+  (try
+    (loop []
+      (when-let [first-req (a/<!! request-channel)]
+        (let [batch (pull-batch first-req request-channel max-batch flush-ms)]
+          (when (a/>!! batch-channel {:batch batch :batch-queued-ns (System/nanoTime)})
+            (recur)))))
+    (finally
+      (a/close! batch-channel))))
 
 (defn run-batcher!
   [{:keys [request-channel max-batch flush-ms]}]

@@ -40,7 +40,7 @@
     ;; workers
     :num-workers     {:coerce :long   :desc "Number of Worker Threads"     :validate pos-long?}
     :max-batch-size  {:coerce :long   :desc "Max Batch Size for Responses" :validate pos-long?}
-    :flush-ms        {:coerce :long   :desc "Flush Request Queue"          :validate pos-long?}
+    :flush-ms        {:coerce :long   :desc "Batch wait from first request (ms)" :validate pos-long?}
     ;; size policy
     :min-msg-size    {:coerce :long   :desc "Minimum size for RT *Message*" :validate pos-long?}
     :max-msg-size    {:coerce :long   :desc "Maximum size for RT *Message*" :validate pos-long?}
