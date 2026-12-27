@@ -130,16 +130,26 @@ Run `clojure -X:test` for the offline tests. They do not require Go or a running
 
 ## Design Principles
 
-### 1. Bounded Everywhere
+### 1. Queue capacities
 
-All queues are bounded:
+| Option | Default | Unit | Capacity at 256 requests per batch |
+| --- | ---: | --- | ---: |
+| `request-queue-depth` | 16,384 | Incoming datagrams | 16,384 requests |
+| `batch-queue-depth` | 128 | Batches awaiting workers | 32,768 requests |
+| `response-queue-depth` | 64 | Batches awaiting the sender | Up to 16,384 replies |
+| `stats-queue-depth` | 1,024 | Timing samples | 1,024 samples |
 
-- Kernel socket receive buffer (`SO_RCVBUF`)
-- `request-channel`
-- `batch-channel`
-- `response-channel`
+Both batch queues scale with `max-batch-size`. For example, doubling the
+batch size doubles the number of packets they can hold. If you previously
+set `response-queue-depth` to 16,384 explicitly, remove that override to
+use the smaller default.
 
-This should ensure that the server drops requests under load rather than crashing.
+Workers release the original datagrams after generating replies. The sender
+uses each request's length to reject replies larger than the request.
+With 1 KiB requests and 768-byte replies, the three packet queues at capacity
+hold about 60 MiB of payloads (16 + 32 + 12 MiB). Budget additional memory
+for JVM objects, work in progress and signing. The kernel's socket buffers
+are separate from the JVM heap.
 
 ### 2. Drop at the Edge
 
@@ -253,9 +263,11 @@ A high performance server would need to speed up these steps.
 
 ### Load Shedding & Back-pressure
 
-The server manages over-capacity through a combination of blocking and load-shedding:
-1. **Back-pressure:** When the sender cannot keep up, the `response-channel` fills, blocking the Workers.  This propagates back to the Batcher.
-2. **Load Shedding:** The `request-channel` uses a **sliding buffer**.  Once the downstream stages are blocked and the buffer is full, the server shed loads by dropping the oldest uncalculated requests, ensuring the server remains responsive and processes the most recent traffic possible.
+When the sender falls behind, the response queue fills and blocks workers.
+The batch queue then fills and blocks the batcher. Once the sliding request
+queue fills, each new datagram replaces the oldest request still waiting
+there. This preserves completed work and favors recent arrivals when the
+sender catches up.
 
 If a UDP send fails for one destination, the sender skips that reply without
 retrying and continues with the rest of the batch. It logs at most one warning

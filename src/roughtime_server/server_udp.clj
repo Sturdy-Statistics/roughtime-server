@@ -70,6 +70,10 @@
       (try (.close ch) (catch Exception _))
       (a/close! request-channel))))
 
+(defn- make-request-channel []
+  ;; When the pipeline backs up, replace the oldest unprocessed datagram.
+  (a/chan (a/sliding-buffer (config/request-queue-depth))))
+
 (defn run-server!
   "Start a UDP RoughTime server on a background thread.
    Returns the bound channel, receiver thread, stop/join functions, request
@@ -79,14 +83,13 @@
   ([port] (run-server! "127.0.0.1" port))
   ([bind-addr port] (run-server! bind-addr port (promise)))
   ([bind-addr port termination]
-   (let [;; when the channel is full, drop *oldest* items
-         request-channel     (a/chan (a/sliding-buffer (config/request-queue-depth)))
+   (let [request-channel     (make-request-channel)
          ^DatagramChannel ch (DatagramChannel/open)
          buf-size-mb         (config/udp-buffer-size-mb)]
 
      ;; allow quick restarts
      (.setOption ch StandardSocketOptions/SO_REUSEADDR Boolean/TRUE)
-     ;; buffer up to 1Mb of incoming requests
+     ;; Request the configured size for each kernel socket buffer.
      (.setOption ch StandardSocketOptions/SO_RCVBUF ^Integer (int (* buf-size-mb 1024 1024)))
      (.setOption ch StandardSocketOptions/SO_SNDBUF ^Integer (int (* buf-size-mb 1024 1024)))
 

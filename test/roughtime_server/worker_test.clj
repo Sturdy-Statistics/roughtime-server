@@ -1,5 +1,6 @@
 (ns roughtime-server.worker-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.core.async :as a]
+            [clojure.test :refer [deftest is testing]]
             [roughtime-protocol.client :as client]
             [roughtime-protocol.compat :as compat]
             [roughtime-protocol.request :as request]
@@ -10,6 +11,22 @@
             [roughtime-server.core :as core]
             [roughtime-server.worker :as worker])
   (:import (java.net InetSocketAddress)))
+
+(deftest response-queue-counts-batches
+  (doseq [[args capacity] [[[] 64] [["--response-queue-depth" "3"] 3]]]
+    (let [opts (config/parse! args)
+          input (a/chan)
+          batch (vec (repeat (:max-batch-size opts) {:response-bytes (byte-array 1)}))]
+      (with-redefs [config/config (constantly opts)]
+        (let [{:keys [response-channel]} (worker/launch-workers!
+                                          {:batch-channel input :num-workers 1
+                                           :respond-fn identity})]
+          (try
+            ;; No sender. Exactly this many complete batches should fit.
+            (is (every? true? (repeatedly capacity #(a/offer! response-channel batch))))
+            (is (not (a/offer! response-channel batch)))
+            (finally
+              (a/close! input))))))))
 
 (defn- datagram [i draft]
   (let [version (+ 0x80000000 draft)

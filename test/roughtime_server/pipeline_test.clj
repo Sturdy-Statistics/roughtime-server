@@ -8,7 +8,7 @@
             [roughtime-server.server-udp :as udp]
             [roughtime-server.worker :as worker]
             [taoensso.telemere :as t])
-  (:import (java.net PortUnreachableException)
+  (:import (java.net InetSocketAddress PortUnreachableException)
            (java.nio.channels ClosedChannelException DatagramChannel)
            (java.nio.channels.spi SelectorProvider)
            (java.util.concurrent TimeUnit)))
@@ -16,12 +16,13 @@
 ;; Keep expected errors from the injected faults out of the test runner log.
 (use-fixtures :each (fn [test!] (t/with-min-level :fatal (test!))))
 
-(defn- receiver []
-  (let [requests (a/chan 1)]
-    {:request-channel requests
-     :termination (promise)
-     :stop #(a/close! requests)
-     :join (fn [_])}))
+(defn- receiver
+  ([] (receiver (a/chan 1)))
+  ([requests]
+   {:request-channel requests
+    :termination (promise)
+    :stop #(a/close! requests)
+    :join (fn [_])}))
 
 (defn- with-pipeline [server check!]
   (with-redefs [config/config (constantly {:num-workers 1 :max-batch-size 1 :flush-ms 10
@@ -40,6 +41,63 @@
       (fn [stop!] (stop!)))
     (is (= 1 @stops))
     (is (nil? (deref termination 100 ::timeout)))))
+
+(deftest stalled-sender-sheds-old-requests-and-recovers
+  ;; Use single-request batches and a small input queue. Keep the production
+  ;; response depth and leave room for core.async's in-flight work.
+  (let [opts (assoc (config/parse! []) :num-workers 1 :max-batch-size 1
+                    :batch-queue-depth 1 :request-queue-depth 128)
+        stalled (promise)
+        resume (promise)
+        processed (atom 0)
+        backlog (promise)
+        sent (atom [])
+        drained (promise)
+        recovered (promise)
+        socket (proxy [DatagramChannel] [(SelectorProvider/provider)]
+                 (send [_ ^InetSocketAddress dest]
+                   (let [id (.getPort dest)]
+                     (when (= id 1)
+                       (deliver stalled true)
+                       @resume)
+                     (swap! sent conj id)
+                     (case id
+                       256 (deliver drained true)
+                       257 (deliver recovered true)
+                       nil)
+                     1)))
+        ;; One send is blocked and 64 batches fit in the response queue.
+        respond (fn [_]
+                  (when (= 66 (swap! processed inc)) (deliver backlog true))
+                  [(byte-array 1)])]
+    (with-redefs [config/config (constantly opts)
+                  core/respond respond
+                  t/stop-handlers! (fn [])]
+      (let [requests (#'udp/make-request-channel)
+            server (assoc (receiver requests) :channel socket)
+            stop! (core/launch-pipeline! server)
+            submit! (fn [id]
+                      (let [now (System/nanoTime)]
+                        (a/offer! requests {:src (InetSocketAddress. "127.0.0.1" (int id))
+                                            :request-bytes (byte-array 1)
+                                            :received-ns now :queued-ns now})))]
+        (try
+          (is (every? submit! (range 1 129)))
+          (is (deref stalled 3000 false))
+          (is (deref backlog 3000 false))
+          ;; One full input queue of fresh traffic replaces the older backlog.
+          (is (every? submit! (range 129 257)))
+          (deliver resume true)
+          (is (deref drained 3000 false))
+          (is (= (range 1 66) (take 65 @sent)))
+          (is (not-any? #{128} @sent))
+          (is (= (range 129 257) (take-last 128 @sent)))
+          (is (submit! 257))
+          (is (deref recovered 3000 false))
+          (is (not (realized? (:termination server))))
+          (finally
+            (deliver resume true)
+            (stop!)))))))
 
 (deftest receiver-failure
   (let [{:keys [termination request-channel]} (receiver)

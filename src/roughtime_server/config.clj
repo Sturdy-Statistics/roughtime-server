@@ -16,10 +16,10 @@
    :min-msg-size  1012
    :max-msg-size  2048
    ;; queues
-   :request-queue-depth  16384
-   :batch-queue-depth      128  ;; 128 batches * 128 req/batch = 16384 req
-   :response-queue-depth 16384
-   :stats-queue-depth     1024
+   :request-queue-depth  16384  ;; individual datagrams
+   :batch-queue-depth      128  ;; request batches
+   :response-queue-depth    64  ;; completed batches
+   :stats-queue-depth     1024  ;; timing samples
    :udp-buffer-size-mb      20
    ;; paths
    :log-path        "logs/roughtime-server.log"
@@ -45,10 +45,10 @@
     :min-msg-size    {:coerce :long   :desc "Minimum size for RT *Message*" :validate pos-long?}
     :max-msg-size    {:coerce :long   :desc "Maximum size for RT *Message*" :validate pos-long?}
     ;; queues
-    :request-queue-depth  {:coerce :long :desc "Queue depth for requests"  :validate pos-long?}
-    :batch-queue-depth    {:coerce :long :desc "Queue depth for batches"   :validate pos-long?}
-    :response-queue-depth {:coerce :long :desc "Queue depth for responses" :validate pos-long?}
-    :stats-queue-depth    {:coerce :long :desc "Queue depth for stats"     :validate pos-long?}
+    :request-queue-depth  {:coerce :long :desc "Queued datagrams before batching" :validate pos-long?}
+    :batch-queue-depth    {:coerce :long :desc "Request batches awaiting workers" :validate pos-long?}
+    :response-queue-depth {:coerce :long :desc "Reply batches awaiting the sender" :validate pos-long?}
+    :stats-queue-depth    {:coerce :long :desc "Queued timing samples" :validate pos-long?}
     ;;
     :udp-buffer-size-mb   {:coerce :long :desc "UDP socket buffer size"    :validate pos-long?}
     ;; paths
