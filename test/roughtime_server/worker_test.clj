@@ -17,6 +17,19 @@
     {:src (InetSocketAddress. "127.0.0.1" (+ 12000 i))
      :request-bytes (request/make-request {:ver [version] :nonce nonce})}))
 
+(deftest replies-keep-request-length-without-payload
+  (let [batch (mapv (fn [n] {:src n :request-bytes (byte-array n)
+                             :received-ns 1 :queued-ns 2 :batched-ns 3})
+                    [1024 1036 2048])
+        replies (#'worker/process-batch {:batch batch :batch-queued-ns 4}
+                                        (fn [_] [(byte-array 32) nil (byte-array 64)]))
+        timing (juxt :received-ns :queued-ns :batched-ns :batch-queued-ns :batch-size)]
+    (is (= [1024 2048] (mapv :request-length replies)))
+    (is (not-any? #(contains? % :request-bytes) replies))
+    (is (= [1024 2048] (mapv :src replies)))
+    (is (= [32 64] (mapv #(alength ^bytes (:response-bytes %)) replies)))
+    (is (every? #(= [1 2 3 4 3] (timing %)) replies))))
+
 (deftest single-request-only-drafts
   (let [lt (sign/gen-ed25519-kp)
         pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))]

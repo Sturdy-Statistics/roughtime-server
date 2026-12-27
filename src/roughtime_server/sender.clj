@@ -25,13 +25,12 @@
   "Return truthy only if the socket accepted the reply."
   [^DatagramChannel datagram-channel
    ^InetSocketAddress dest
-   ^bytes request-bytes
+   ^long request-length
    ^bytes response-bytes]
   (when (and
          (bytes? response-bytes)
          ;; RoughTime response MUST NOT exceed request length
-         (<= (alength response-bytes)
-             (alength request-bytes)))
+         (<= (alength response-bytes) request-length))
     (try
       (pos? (.send datagram-channel (ByteBuffer/wrap response-bytes) dest))
       ;; A closed socket affects every destination. Let the sender exit.
@@ -64,9 +63,9 @@
   (loop []
     (when-let [batch (a/<!! response-channel)]
       (let [send-start-ns (System/nanoTime)]
-        (doseq [{:keys [src request-bytes response-bytes] :as req} batch]
+        (doseq [{:keys [src request-length response-bytes] :as req} batch]
           (let [t0 (System/nanoTime)]
-            (when (send-one! datagram-channel src request-bytes response-bytes)
+            (when (send-one! datagram-channel src request-length response-bytes)
               (send-stats! stats-channel req send-start-ns (- (System/nanoTime) t0))))))
       (recur))))
 

@@ -9,7 +9,7 @@
 
 (defn- reply [id]
   {:src (InetSocketAddress. "127.0.0.1" 2002)
-   :request-bytes (byte-array 1)
+   :request-length 1
    :response-bytes (byte-array [id])
    :received-ns 1 :queued-ns 2 :batched-ns 3 :batch-queued-ns 4
    :worker-started-ns 5 :response-queued-ns 6 :batch-size 1})

@@ -7,10 +7,8 @@
 (set! *warn-on-reflection* true)
 
 (defn- process-batch
-  "process a batch of requests.  returns a vector of maps
-  {:src :response-bytes :received-ns :processed-ns}"
+  "Build a batch of replies with destinations, request lengths and timing data."
   [batch' batch-respond]
-  ;; batch is {:src :request-bytes :received-ns :batched-ns}
   (let [t0            (System/nanoTime)
         {:keys [batch batch-queued-ns]} batch'
         batch-size    (count batch)
@@ -18,16 +16,20 @@
         responses     (batch-respond request-batch)
         t1            (System/nanoTime)]
     (assert (= (count batch) (count responses)))
-    (letfn [(xf [req rsp]
-              ;; skip items without a response
-              (when rsp (assoc req
-                               :response-bytes rsp
-                               :batch-queued-ns batch-queued-ns
-                               :worker-started-ns t0
-                               :batch-size batch-size
-                               :response-queued-ns t1)))]
-      ;; drop items without a response
-      (filterv some? (mapv xf batch responses)))))
+    (letfn [(reply [req rsp]
+              (when rsp
+                ;; The sender needs only the original length for its size check.
+                {:src                (:src req)
+                 :request-length     (alength ^bytes (:request-bytes req))
+                 :response-bytes     rsp
+                 :received-ns        (:received-ns req)
+                 :queued-ns          (:queued-ns req)
+                 :batched-ns         (:batched-ns req)
+                 :batch-queued-ns    batch-queued-ns
+                 :worker-started-ns  t0
+                 :batch-size         batch-size
+                 :response-queued-ns t1}))]
+      (filterv some? (mapv reply batch responses)))))
 
 (defn launch-workers!
   [{:keys [batch-channel respond-fn num-workers termination]}]
