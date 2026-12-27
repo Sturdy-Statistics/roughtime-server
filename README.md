@@ -79,6 +79,28 @@ If you use [ours](https://github.com/Sturdy-Statistics/roughtime-client), you ca
 clj -M:run :address "127.0.0.1:2002" :protocol "udp" :public-key "<YOUR-KEY-B64>" :version-no "0x8000000c"
 ```
 
+## Provisioning and recovery
+
+For a first deployment follow [credential setup](DEPLOY.md#4-provision-credentials-on-a-new-server)
+and [initial deployment](DEPLOY.md#initial-deploy). Setup deliberately displays
+the server password once. Use a private terminal.
+
+To keep an existing public identity, [restore from backup](RECOVERY.md)
+using the saved server password or the offline recovery key. Run this drill
+from the server checkout to test both paths with disposable material.
+
+```sh
+clojure -M:recovery-test
+```
+
+The drill provisions a temporary identity, verifies a UDP response, deletes
+the source files and restores into fresh JVMs. It removes the original server
+password before testing offline recovery. Each reply must validate with the
+original public key. It uses real Bailey encryption and loopback UDP, and
+simulates systemd's credential file. No TPM, root access or production keys
+are needed. The regular test suite checks the Make recipes with simulated
+privileged commands.
+
 ## Pre-deploy interoperability check
 
 Run this on your development machine from the server repository before deploying.

@@ -5,14 +5,13 @@ It *may* work on other RHEL-based instances, but this has not been tested.
 
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 
-This deployment is engineered for both simplicity and security.
-We use **TPM 2.0 Hardware Sealing** and **Systemd Sandboxing** to  minimize the "blast radius" of any potential vulnerability.
+This deployment uses systemd credentials and sandboxing, with TPM 2.0
+support on compatible hosts.
 
 | Feature               | Protection  Mechanism                                                                                   |
 |-----------------------|---------------------------------------------------------------------------------------------------------|
-| **Hardware Sealing**  | Private keys are encrypted via **TPM 2.0** and only decrypt if the server's boot state is untampered.   |
-|                       | (a backup "break-glass" key is also generated for data recovery in the event of hardware failure.)      |
-| **Strict Sandboxing** | The entire filesystem is mounted **Read-Only** (`ProtectSystem=strict`), except for the logs directory. |
+| **Credential protection** | systemd protects the server password. Bailey encrypts the signing key and supports offline recovery. |
+| **Strict Sandboxing** | `ProtectSystem=strict` restricts writes. The service can update its logs and signing artifacts. |
 | **Kernel Hardening**  | System calls are restricted (`SystemCallFilter`), and kernel tunables are locked to prevent elevation.  |
 | **Network Isolation** | The app is restricted to local loopback and only permitted to bind to **UDP port 12002**.               |
 | **Zero-Privilege**    | Runs as a dedicated `roughtime` user with no ability to gain new privileges (`NoNewPrivileges`).        |
@@ -121,57 +120,52 @@ Ensure your cloud provider's firewall (e.g., AWS Security Group) allows incoming
 
 * **Port 2002 (UDP)**: The Roughtime protocol port.
 
-## 4. Secrets Management (TPM-Sealed)
+## 4. Provision credentials on a new server
 
-The server requires a set of cryptographic keys to sign its certificates.
-To protect these keys at rest, we use systemd-creds to seal them against the hardware's TPM 2.0.
+**Restoring an existing server?** Skip this section and follow [Recover a signing identity](RECOVERY.md).
+The published Roughtime public key must stay the same across machines.
 
-### Step A: Provision Secrets
-
-Run the provision target to generate the secrets, encrypt them, and install them into `/etc/roughtime/`.
+Run this once in a trusted terminal where session output is private. The
+command deliberately prints the randomly generated 32-byte server password
+in Base64 for easy storage in a password manager. Anyone with a transcript
+has a copy of that password. The admin backup password you enter at the
+prompt protects a separate offline recovery key.
 
 ```bash
 make -f bootstrap.mk secrets
 ```
 
-When the following prompt appears
-```
-⚠️ Please enter the Admin Backup Password:
-```
-enter a password at the prompt.
-This password is used to encrypt a backup key; you will need this in the event of a hardware failure which prevents the TPM secret from decrypting.
+Provisioning requires a fresh temporary directory and refuses existing
+credentials, backup keys or signing artifacts. If interrupted, inspect and
+preserve the files before deciding how to resume. `FORCE=1` cannot turn a
+partial installation into a new one.
 
-What this does:
+The target encrypts the server password with `systemd-creds`, decrypts the
+result and compares the original bytes before installing
+`/etc/roughtime/password.bytes.cred`. The service receives the plaintext
+password from systemd at startup. The recipe specifies PCRs 0 and 2 and
+leaves [systemd's key selection](https://man7.org/linux/man-pages/man1/systemd-creds.1.html)
+on automatic. If hardware binding is required, confirm TPM support on the host.
 
-1. Generates `password.bytes` (private key) which acts as a server password.
-2. Encrypts `password.bytes` using your CPU's TPM chip and installs the encrypted `.cred` file to `/etc/roughtime/` with `0400` root-only permissions.
-3. Generates an asymmetric “backup keypair” for data recovery.  The server will encrypt data using both its TPM-sealed password and using the backup public key.
+### Save the recovery material
 
-### Step B: Backup and Cleanup
+Save these files in secure offline storage **before cleanup**. Preserve the
+filenames. Keep the admin password separately.
 
-The plaintext secrets are temporarily stored in `/dev/shm/roughtime-secrets`.
-1. **Backup:** Copy this directory to a secure, offline location (e.g., an encrypted vault). If the EC2 instance is terminated, you will need these to recreate the sealed credentials on a new instance.
-2. **Shred:** Once backed up, securely delete the local plaintext copies:
+| File | Purpose |
+|---|---|
+| `/dev/shm/roughtime-secrets/password.bytes` | Unlocks the server keychain. The displayed Base64 value encodes exactly these bytes. |
+| `/dev/shm/roughtime-secrets/OFFLINE_backup_keychain.enc` | With the admin password, unlocks the server keychain if the server password is lost. |
+| `resources/tempel_server_keys/backup_pub.key` | Public half of the recovery keypair. Every server JAR must contain this original resource. Git ignores it. |
 
 ```bash
 make -f bootstrap.mk clean-secrets
 ```
 
-> **Note:** The server uses `LoadCredentialEncrypted`.
-> Systemd handles the decryption at startup and places the plaintext keys in a secure, temporary RAM-disk specified by `${CREDENTIALS_DIRECTORY}`.
-> This ensures private keys never touch the physical disk in plaintext.
-
-### Troubleshooting: "Verification Failed"
-
-If you update your system kernel or bootloader, the PCR (Platform Configuration Register) values may change, causing the TPM to refuse to release the secrets.
-
-To check if your secrets are still accessible, run:
-
-```bash
-make -f bootstrap.mk verify-secrets
-```
-
-If verification fails, you will need to restore your plaintext backups to `/dev/shm/roughtime-secrets` and run `make FORCE=1 overwrite-secrets` again to re-seal them against the new system state.
+This removes known temporary files in the default staging directory. The
+checkout retains the public resource. **Complete the backup after initial
+deployment** by saving the three signing artifacts below. Neither recovery
+method can reconstruct a lost signing key or a lost Bailey keychain.
 
 ## 5. Deploy and Manage the Service
 
@@ -200,15 +194,22 @@ sudo systemd-run --wait --collect --pipe \
 make -f server.mk server-enable
 ```
 
-Record the printed public key. Back up `bailey-keychain.encrypted`,
-`longterm.prv.bytes` and `longterm.pub` from `/opt/roughtime/artifacts`
-together, in addition to the offline material from step 4. The encrypted
-signing key depends on that Bailey keychain.
+Record the printed Base64 Roughtime public key independently of this backup.
+This is the value clients trust. Save these three files from
+`/opt/roughtime/artifacts` together in addition to the material from step 4.
+
+| File | Purpose |
+|---|---|
+| `bailey-keychain.encrypted` | Encrypted server keychain containing the key that decrypts the signing key. |
+| `longterm.prv.bytes` | Encrypted long-term Roughtime signing key. |
+| `longterm.pub` | Matching Roughtime public identity checked at startup. |
+
+Refresh the backup after Bailey key rotation or a password change. Weekly
+online certificates are disposable. The service mints a new one on startup.
 
 Provisioning refuses existing identity files, including partial sets. Never
 put `--provision-identity` in the service unit or run it to repair a server.
-If files are missing, stop the service and restore the original set and its
-credentials. Verify the public key against the one clients trust before restart.
+If files are missing, stop the service and follow the [recovery instructions](RECOVERY.md).
 
 ### Subsequent Updates
 
