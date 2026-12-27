@@ -38,7 +38,7 @@
            :make-backup-key
            {:exec-fn roughtime-server.keys/make-backup-key
             :exec-args {:secrets-dir "secrets"
-                        :force? flase
+                        :force? false
                         :resources-dir "resources"}}
 
            :build

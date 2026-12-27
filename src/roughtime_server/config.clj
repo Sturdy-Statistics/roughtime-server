@@ -37,6 +37,7 @@
    {;; server
     :port            {:coerce :long   :desc "UDP port" :alias :p :validate pos-long?}
     :host            {:coerce :string :desc "HTTP hostname"}
+    :provision-identity {:coerce :boolean :desc "Create a new signing identity once and exit"}
     ;; workers
     :num-workers     {:coerce :long   :desc "Number of Worker Threads"     :validate pos-long?}
     :max-batch-size  {:coerce :long   :desc "Max Batch Size for Responses" :validate pos-long?}

@@ -1,0 +1,64 @@
+(ns roughtime-server.identity-test
+  (:require [babashka.fs :as fs]
+            [bailey.core :as bailey]
+            [clojure.test :refer [deftest is]]
+            [roughtime-protocol.sign :as sign]
+            [roughtime-server.config :as config]
+            [roughtime-server.core :as core]
+            [roughtime-server.keys :as keys]
+            [taoensso.telemere :as t]))
+
+(defn- with-artifacts [f]
+  (fs/with-temp-dir [dir]
+    ;; Keep the test private key in memory. Only a placeholder goes to disk.
+    (let [secret (atom nil)]
+      (with-redefs [config/config (constantly {:artifacts-dir (str dir) :tpm-secrets-dir (str dir)})
+                    bailey/encrypt (fn [bs] (reset! secret (aclone ^bytes bs)) (byte-array 1))
+                    bailey/decrypt (fn [_] (aclone ^bytes @secret))]
+        (t/with-min-level :warn
+          (f (fs/path dir "longterm.prv.bytes") (fs/path dir "longterm.pub")))))))
+
+(deftest minting-never-creates-an-identity
+  (with-artifacts
+    (fn [private public]
+      (is (thrown? clojure.lang.ExceptionInfo (keys/mint-certificate 60)))
+      (is (not (fs/exists? private)))
+      (is (not (fs/exists? public))))))
+
+(deftest provision-once-and-preserve-the-surviving-key
+  (with-artifacts
+    (fn [private public]
+      (with-out-str (keys/make-secrets))
+      (is (some? (:online-prv!! (keys/mint-certificate 60))))
+      (is (thrown? clojure.lang.ExceptionInfo (with-out-str (keys/make-secrets))))
+      (let [original (slurp (str public))]
+        (fs/delete private)
+        (is (thrown? clojure.lang.ExceptionInfo (keys/mint-certificate 60)))
+        (is (thrown? clojure.lang.ExceptionInfo (with-out-str (keys/make-secrets))))
+        (is (not (fs/exists? private)))
+        (is (= original (slurp (str public))))))))
+
+(deftest missing-or-mismatched-public-key
+  (with-artifacts
+    (fn [private public]
+      (with-out-str (keys/make-secrets))
+      (let [other (sign/format-public-key (.getPublic (sign/gen-ed25519-kp)))]
+        (spit (str public) (pr-str other))
+        (is (thrown? clojure.lang.ExceptionInfo (keys/mint-certificate 60)))
+        (is (= other (keys/read-longterm-public-key))))
+      (fs/delete public)
+      (is (thrown? clojure.lang.ExceptionInfo (keys/mint-certificate 60)))
+      (is (thrown? clojure.lang.ExceptionInfo (with-out-str (keys/make-secrets))))
+      (is (fs/exists? private))
+      (is (not (fs/exists? public))))))
+
+(deftest startup-requires-existing-credentials
+  (with-artifacts
+    (fn [_ _]
+      (let [initialized? (atom false)]
+        (with-redefs [bailey/init! (fn [_] (reset! initialized? true))]
+          (is (thrown? clojure.lang.ExceptionInfo (#'core/init-bailey!)))
+          (with-out-str (keys/make-secrets))
+          (is (thrown? clojure.lang.ExceptionInfo (#'core/init-bailey!)))
+          (is (not @initialized?))
+          (is (not (fs/exists? (config/tpm-password-path)))))))))

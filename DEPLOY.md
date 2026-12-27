@@ -154,7 +154,7 @@ The plaintext secrets are temporarily stored in `/dev/shm/roughtime-secrets`.
 2. **Shred:** Once backed up, securely delete the local plaintext copies:
 
 ```bash
-make -f secrets.mk clean-secrets
+make -f bootstrap.mk clean-secrets
 ```
 
 > **Note:** The server uses `LoadCredentialEncrypted`.
@@ -186,18 +186,29 @@ This is a separate check. The deployment targets still pull and build on the hos
 
 ### Initial Deploy
 
-To perform the first build and start:
+On a **new server only**, stage the JAR and explicitly create the signing
+identity before enabling the service. Run the one-time command with the same
+user, working directory and encrypted credential as the service.
 
 ```bash
-make -f server.mk server
+make -f server.mk install-jar
+sudo systemd-run --wait --collect --pipe \
+  -p User=roughtime -p Group=roughtime -p WorkingDirectory=/opt/roughtime \
+  -p UMask=0077 \
+  -p LoadCredentialEncrypted=password.bytes:/etc/roughtime/password.bytes.cred \
+  /bin/sh -c 'exec /usr/bin/java -jar /opt/roughtime/current-standalone.jar --provision-identity --tpm-secrets-dir "$CREDENTIALS_DIRECTORY"'
+make -f server.mk server-enable
 ```
 
-This performs:
-1. Repository update (`git pull`)
-2. Uberjar build (`clojure -T:build uber`)
-3. Artifact staging to `/opt/roughtime/roughtime-server/releases/`
-4. Systemd unit installation and enablement
-5. Service start (`systemctl start roughtime`)
+Record the printed public key. Back up `bailey-keychain.encrypted`,
+`longterm.prv.bytes` and `longterm.pub` from `/opt/roughtime/artifacts`
+together, in addition to the offline material from step 4. The encrypted
+signing key depends on that Bailey keychain.
+
+Provisioning refuses existing identity files, including partial sets. Never
+put `--provision-identity` in the service unit or run it to repair a server.
+If files are missing, stop the service and restore the original set and its
+credentials. Verify the public key against the one clients trust before restart.
 
 ### Subsequent Updates
 

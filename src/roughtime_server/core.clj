@@ -6,7 +6,7 @@
    [roughtime-protocol.server :as s]
    ;;
    [roughtime-server.config :as config]
-   [roughtime-server.keys :refer [mint-certificate
+   [roughtime-server.keys :as keys :refer [mint-certificate
                                   check-cert-expiration
                                   read-longterm-public-key]]
    ;;
@@ -68,12 +68,7 @@
   (t/log! {:msg "Server keys rotated successfully"}))
 
 (defn- init-bailey! []
-  ;; TODO: remove this!
-  (when-not (fs/exists? (config/tpm-password-path))
-    (-> (config/tpm-password-path)
-        (sfs/spit-bytes! (.getBytes "this is insecure!" "US-ASCII"))
-        (sfs/chmod-400!)))
-
+  (keys/check-startup-identity! (:provision-identity (config/config)))
   (bailey/init! {:keychain-path (config/bailey-keychain-path)
                  :read-server-password!! read-server-password!!
                  :backup-key-path (config/backup-key-path)}))
@@ -219,32 +214,29 @@
     (finally
       (System/exit 1))))
 
+(defn- run-service! []
+  (install-new-cert!)
+  (log-public-key)
+  (sch/start-key-rotators! {:rotate-bailey! rotate-bailey!
+                            :install-new-cert! (fn [_] (install-new-cert!))})
+  (let [termination (promise)
+        stop! (launch termination)]
+    (add-shutdown-hook! stop!)
+    (when-let [failure @termination]
+      (fail-pipeline! failure))))
+
 (defn -main [& argv]
   (try
     (config/load! argv)
-
-    (letfn [(rotate-cert-fn [_time] (install-new-cert!))]
-
-      ;; core services first
-      (init-logging! (config/log-path))
-      (init-bailey!)
-
-      ;; create a fresh cert on startup
-      (install-new-cert!)
-
-      ;; log public key
-      (log-public-key)
-
-      ;; launch key rotators
-      (sch/start-key-rotators!
-       {:rotate-bailey! rotate-bailey!
-        :install-new-cert! rotate-cert-fn}))
-
-    (let [termination (promise)
-          stop! (launch termination)]
-      (add-shutdown-hook! stop!)
-      (when-let [failure @termination]
-        (fail-pipeline! failure)))
+    (init-logging! (config/log-path))
+    (init-bailey!)
+    (if (:provision-identity (config/config))
+      (do
+        (keys/make-secrets)
+        (t/stop-handlers!)
+        (flush)
+        (System/exit 0))
+      (run-service!))
 
     (catch Exception e
       (print-stack-trace e)

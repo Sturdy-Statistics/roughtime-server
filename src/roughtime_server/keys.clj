@@ -20,7 +20,7 @@
    [bailey.util :refer [zero-byte-array]]
    [taoensso.telemere :as t])
   (:import
-   (java.security KeyPair PrivateKey PublicKey)))
+   (java.security KeyPair PrivateKey)))
 
 (set! *warn-on-reflection* true)
 
@@ -48,35 +48,23 @@
      (finally
        (zero-byte-array pkcs8!!)))))
 
-(defn- ensure-longterm!
-  []
-  (let [p (longterm-path)]
-    (if (fs/exists? p)
-      ;; already have a key; return :existing
-      :existing
+(defn- check-identity-files! [paths provision?]
+  (doseq [p paths]
+    (if provision?
+      (when (fs/exists? p {:nofollow-links true})
+        (throw (ex-info "Refusing to overwrite existing identity material" {:path (str p)})))
+      (when-not (fs/regular-file? p)
+        (throw (ex-info "Missing identity file. Restore it from backup or explicitly provision a new server."
+                        {:path (str p)}))))))
 
-      ;; no key present; generate one and return :new
-      (let [^KeyPair   lt!!     (ed/gen-ed25519-kp)
-            ^PublicKey lt-pub   (.getPublic lt!!)
-
-            pub-data (with-out-str
-                       (-> lt-pub ed/format-public-key pprint))]
-
-        ;; write encrypted private key
-        (write-longterm! p lt!!)
-
-        ;; write public key
-        (sfs/spit-string! (public-lt-path)
-                          pub-data
-                          {:atomic? true})
-        (t/log! {:level :info
-                 :id ::new-lt-key
-                 :msg "created new longterm key"})
-        :new))))
+(defn check-startup-identity! [provision?]
+  ;; Bailey creates a keychain during initialization if its file is missing.
+  (check-identity-files! [(longterm-path) (public-lt-path) (config/bailey-keychain-path)]
+                         provision?))
 
 (defn- read-longterm!!
   []
-  (ensure-longterm!)
+  (check-identity-files! [(longterm-path) (public-lt-path)] false)
   (let [lt-e     (sfs/slurp-bytes (longterm-path))
         lt-prv!! (bailey/decrypt lt-e)]
     (try
@@ -95,9 +83,13 @@
 (defn mint-certificate
   [expires-in-seconds]
   (let [lt!! (read-longterm!!)
+        pub (-> (read-longterm-public-key) :b64 util/b64->bytes ed/raw-pub32->public-key)
+        version protocol-config/fiducial-version
         cert-map (server/mint-new-certificate-map
                   lt!!
                   {:expires-in-seconds expires-in-seconds})]
+    (when-not (cert/verify-cert? (get cert-map version) pub {:version version})
+      (throw (ex-info "Long-term signing key does not match longterm.pub" {})))
     (t/log! {:level :info
              :id ::new-certificate
              :msg "minted new certificate"})
@@ -124,13 +116,20 @@
         (legacy-expiration certificate)))))
 
 (defn make-secrets []
-  (let [_    (ensure-longterm!)
-        pubk (read-longterm-public-key)]
-    (println (format "secrets saved to `%s`" (-> (config/artifacts-dir)
-                                                 fs/absolutize
-                                                 str)))
-    (println "public key =")
-    (pprint pubk)))
+  (check-identity-files! [(longterm-path) (public-lt-path)] true)
+  (let [^KeyPair lt (ed/gen-ed25519-kp)
+        public (ed/format-public-key (.getPublic lt))]
+    ;; Publish complete files without replacing either name, even if two
+    ;; provisioning commands race. A partial pair requires manual recovery.
+    (fs/with-temp-dir [dir {:dir (config/artifacts-dir)}]
+      (let [private-file (fs/path dir "longterm.prv.bytes")
+            public-file (fs/path dir "longterm.pub")]
+        (write-longterm! private-file lt)
+        (sfs/spit-string! public-file (with-out-str (pprint public)))
+        (fs/create-link (longterm-path) private-file)
+        (fs/create-link (public-lt-path) public-file)))
+    (println "Created a long-term signing identity with this public key")
+    (pprint public)))
 
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; new certificate

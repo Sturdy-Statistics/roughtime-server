@@ -48,7 +48,21 @@ For a local interoperability check with temporary keys, run `make -f server.mk p
 
 1. **Run the server**
 
-This uses ad hoc keys and is NOT secure for production use.
+For a new local development checkout only, create the backup key and a
+disposable identity once. Keep the backup password separate from the
+server files. For production, follow [DEPLOY.md](DEPLOY.md#initial-deploy).
+
+```bash
+mkdir -p logs resources/tempel_server_keys
+mkdir -m 700 secrets artifacts &&
+  (umask 077 && head -c 32 /dev/urandom > secrets/password.bytes &&
+   chmod 400 secrets/password.bytes) &&
+  clojure -X:make-backup-key &&
+  clojure -M:run --provision-identity
+```
+
+On subsequent starts use only the normal server command.
+
 ```bash
 clj -M:run
 ```
@@ -289,8 +303,9 @@ To run the server from source:
 clj -M:run
 ```
 
-This will generate ad-hoc cryptographic secrets and run, but it is NOT secure.
-To deploy the server, use the makefile described in DEPLOY.md.
+Startup and renewal require the existing signing identity. If any file goes
+missing, restore the original files from backup. See [Quick Start](#quick-start)
+for a new development identity and [DEPLOY.md](DEPLOY.md) for production.
 
 ### Verifying operation
 
