@@ -6,97 +6,79 @@ PCRS        ?= 0+2
 
 PASSWORD_NAME := password.bytes
 PASSWORD      := $(SECRETS_DIR)/$(PASSWORD_NAME)
-
 INSTALLED_PASSWORD := $(DEST_DIR)/$(PASSWORD_NAME).cred
-# Shadow stamp file for dependency tracking on root-owned files
-INSTALLED_STAMP    := .installed/$(SERVICE_NAME)/$(PASSWORD_NAME).cred.stamp
-
-# Quotes handled in variable definition to prevent double-quoting issues later
 BACKUP_PUB := resources/tempel_server_keys/backup_pub.key
 BACKUP_PRV := $(SECRETS_DIR)/OFFLINE_backup_keychain.enc
 
-ENCRYPT_CMD := systemd-creds encrypt --tpm2-pcrs="$(PCRS)"
+# Stage under the root-only destination, then check the round trip before
+# publishing. First install uses a hard link to refuse an existing name.
+define seal-password
+set -euo pipefail; \
+sudo install -d -m 0700 -o root -g root "$(DEST_DIR)"; \
+tmp=$$(sudo mktemp -d "$(DEST_DIR)/.seal.XXXXXXXX"); \
+trap 'sudo rm -f "$$tmp/credential"; sudo rmdir "$$tmp"' EXIT; \
+sudo systemd-creds encrypt --tpm2-pcrs="$(PCRS)" --name "$(PASSWORD_NAME)" "$(PASSWORD)" "$$tmp/credential"; \
+sudo chmod 0400 "$$tmp/credential"; \
+sudo systemd-creds decrypt --name "$(PASSWORD_NAME)" "$$tmp/credential" - | cmp -s "$(PASSWORD)" -; \
+sudo $(1) "$$tmp/credential" "$(INSTALLED_PASSWORD)"
+endef
 
-# ==========================================================================
-# secrets
+.PHONY: secrets reseal-secrets overwrite-secrets clean-secrets verify-secrets check-tools
 
-.PHONY: secrets clean-secrets verify-secrets
-secrets: check-tools | $(INSTALLED_STAMP) $(BACKUP_PRV) ## End-to-end: generate, stage, encrypt, secure, remind.
-
-$(SECRETS_DIR):
-	@echo ">> Creating plaintext workdir: $(SECRETS_DIR)"
-	install -d -m 0700 "$(SECRETS_DIR)"
-
-# Generate plaintext password into $(SECRETS_DIR)
-$(PASSWORD): | $(SECRETS_DIR)
-	@echo ">> Generating 32-byte password into: $@"
-	umask 077
-	head -c 32 /dev/urandom > "$@"
-	chmod 0600 "$@"
-
-# Encrypt password with TPM2 sealing and tight perms
-$(INSTALLED_STAMP): $(PASSWORD)
-	@command -v systemd-creds >/dev/null || { echo "missing: systemd-creds"; exit 1; }
-	[ -f "$(PASSWORD)" ] || { echo "ERROR: missing $(PASSWORD)"; exit 2; }
-
-	if sudo test -e "$(INSTALLED_PASSWORD)" && [ "$(FORCE)" != "1" ]; then
-	  echo "ERROR: Refusing to overwrite installed credential: $(INSTALLED_PASSWORD)"
-	  echo "Rotating this secret will likely cause data loss."
-	  echo "If you truly intend to rotate, run:"
-	  echo "  make FORCE=1 overwrite-secrets"
-	  exit 11;
+secrets: check-tools ## Provision a new server once. Displays the generated password.
+	@if [ -e "$(BACKUP_PUB)" ] || [ -L "$(BACKUP_PUB)" ]; then \
+	  echo "Refusing to replace $(BACKUP_PUB)" >&2; exit 1; \
 	fi
+	@for path in "$(INSTALLED_PASSWORD)" "$(ARTIFACTS_DIR)/bailey-keychain.encrypted" \
+	             "$(ARTIFACTS_DIR)/longterm.prv.bytes" "$(ARTIFACTS_DIR)/longterm.pub"; do \
+	  sudo test ! -e "$$path" && sudo test ! -L "$$path" || \
+	    { echo "Cannot confirm $$path is absent. Use recovery for an existing server." >&2; exit 1; }; \
+	done
+	@mkdir -m 0700 "$(SECRETS_DIR)" || { echo "Provisioning requires a new staging directory." >&2; exit 1; }
+	@mkdir -p "$(dir $(BACKUP_PUB))"
+	@(umask 077; head -c 32 /dev/urandom > "$(PASSWORD)")
+	@clojure -X:make-backup-key :secrets-dir '"$(SECRETS_DIR)"'
+	@$(call seal-password,ln)
+	@echo "Credential installed at $(INSTALLED_PASSWORD)"
+	@echo "Password in base64 is:"
+	@base64 < "$(PASSWORD)"
+	@echo
+	@echo "Back up $(PASSWORD), $(BACKUP_PRV), and $(BACKUP_PUB). Keep the admin password safe."
+	@echo "Once backed up, run make -f bootstrap.mk clean-secrets"
 
-	sudo install -d -m 0700 -o root -g root "$(DEST_DIR)"
-	echo "==> Encrypting $(PASSWORD) -> $(INSTALLED_PASSWORD) (PCRS=$(PCRS))"
-
-	sudo $(ENCRYPT_CMD) --name "$(PASSWORD_NAME)" \
-	  "$(PASSWORD)" "$(INSTALLED_PASSWORD)"
-	sudo chown root:root "$(INSTALLED_PASSWORD)"
-	sudo chmod 0400      "$(INSTALLED_PASSWORD)"
-
-	mkdir -p "$$(dirname "$@")"
-	touch "$@"
-
-	echo
-	echo "✔ TPM-sealed credential written to: $(INSTALLED_PASSWORD)"
-	echo "⚠ Plaintext secret is at: $(PASSWORD)"
-	echo "  Back it up securely, then run: make clean-secrets"
-	echo
-	echo "Password in base64 is:"
-	cat $(PASSWORD) | base64
-	echo
-	echo "Unit line:"
-	echo "  LoadCredentialEncrypted=$(PASSWORD_NAME):$(INSTALLED_PASSWORD)"
-	echo
-
-.PHONY: overwrite-secrets
-overwrite-secrets: $(INSTALLED_STAMP)
-
-$(BACKUP_PRV): | $(SECRETS_DIR)
-	@echo ">> Generating backup keys into '$(SECRETS_DIR)'"
-	# Ensure quotes are passed correctly to clojure
-	clojure -X:make-backup-key :secrets-dir '"$(SECRETS_DIR)"'
-	echo
-	echo "⚠ Backup private key is at: $(BACKUP_PRV)"
-	echo "  It is encrypted using the password you entered at the CLI prompt."
-	echo "  It can be used to recover data if your TPM-sealed secret is lost."
-	echo "  Back it up securely, then run: make clean-secrets"
-	echo
-
-
-clean-secrets: ## Remove plaintext copies in SECRETS_DIR (tmpfs; best-effort shred if available)
-	@echo ">> Removing plaintext workdir: $(SECRETS_DIR)"
-	if [ -d "$(SECRETS_DIR)" ]; then
-	  if command -v shred >/dev/null; then
-	    find "$(SECRETS_DIR)" -type f -print0 | xargs -0 -r shred -uf
-	  else
-	    find "$(SECRETS_DIR)" -type f -print0 | xargs -0 -r rm -f
-	  fi;
-	  rmdir "$(SECRETS_DIR)" 2>/dev/null || true
-	  rm -rf "$(dir $(INSTALLED_STAMP))"
+# Both names deliberately bypass all generation rules and old stamp files.
+reseal-secrets: check-tools ## Verify the restored identity and reseal its password. Supply EXPECTED_PUBKEY.
+overwrite-secrets: check-tools
+reseal-secrets overwrite-secrets:
+	@if [ "$@" = overwrite-secrets ] && [ "$(FORCE)" != 1 ]; then \
+	  echo "Use make -f bootstrap.mk reseal-secrets EXPECTED_PUBKEY=..." >&2; exit 1; \
 	fi
-	echo "Plaintext workdir removed (if present)."
+	@test -n "$(EXPECTED_PUBKEY)" || { echo "Supply the original trusted EXPECTED_PUBKEY" >&2; exit 1; }
+	@test -f "$(PASSWORD)" && test ! -L "$(PASSWORD)" && test "$$(wc -c < "$(PASSWORD)")" -eq 32 || \
+	  { echo "Restore the original 32-byte $(PASSWORD) first" >&2; exit 1; }
+	@cmp -s "$(BACKUP_PUB)" "$(SECRETS_DIR)/backup_pub.key" || \
+	  { echo "Restore the matching $(BACKUP_PUB) before rebuilding" >&2; exit 1; }
+	@clojure -M:recovery verify "$(SECRETS_DIR)" "$(EXPECTED_PUBKEY)"
+	@sudo test ! -d "$(INSTALLED_PASSWORD)" || { echo "Invalid credential destination" >&2; exit 1; }
+	@$(call seal-password,mv -f)
+	@echo "Verified identity and resealed $(INSTALLED_PASSWORD)"
+
+clean-secrets: ## Remove only the known temporary files from the default staging directory.
+	@set -e; \
+	if [[ ! "$(SERVICE_NAME)" =~ ^[A-Za-z0-9_.-]+$$ ]] || \
+	   [ "$(SECRETS_DIR)" != "/dev/shm/$(SERVICE_NAME)-secrets" ] || [ -L "$(SECRETS_DIR)" ]; then \
+	  echo "Refusing to clean a custom or symlinked staging directory" >&2; exit 1; \
+	fi; \
+	if [ -d "$(SECRETS_DIR)" ]; then \
+	  for name in password.bytes OFFLINE_backup_keychain.enc backup_pub.key \
+	              bailey-keychain.encrypted longterm.pub longterm.prv.bytes; do \
+	    file="$(SECRETS_DIR)/$$name"; \
+	    if [ -f "$$file" ] && [ ! -L "$$file" ]; then \
+	      if command -v shred >/dev/null; then shred -uf "$$file"; else rm -f "$$file"; fi; \
+	    fi; \
+	  done; \
+	  rmdir "$(SECRETS_DIR)"; \
+	fi
 
 verify-secrets: ## Sanity check: decrypt installed password cred to /dev/null
 	@command -v systemd-creds >/dev/null || { echo "missing: systemd-creds"; exit 1; }
@@ -113,7 +95,6 @@ teardown-secrets:
 	fi
 	@echo "WARNING: Deleting $(DEST_DIR)..."
 	sudo rm -fr -- "$(DEST_DIR)"
-	rm -f "$(INSTALLED_STAMP)"
 
 check-tools: ## Basic tool checks
 	@command -v clojure >/dev/null || { echo "missing: clojure"; exit 1; }
