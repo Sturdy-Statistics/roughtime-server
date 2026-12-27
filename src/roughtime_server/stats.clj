@@ -24,33 +24,40 @@
 (defn snapshot [counters]
   (update-vals counters (fn [^LongAdder counter] (.sum counter))))
 
-(defn stats-loop [stats-ch]
-  (a/go-loop [t-start  (System/currentTimeMillis)
-              n-sample 0
-              sums     {:receive-and-queue 0
-                        :batch-wait 0
-                        :total 0
-                        :respond 0
-                        :send 0
-                        ;;
-                        :rcv-queue 0
-                        :worker-queue 0
-                        :snd-queue 0}]
-    (if-let [v (a/<! stats-ch)]
-      (let [dt-ms (- (System/currentTimeMillis) t-start)]
-        (if (or (>= n-sample 100000)
-                (and (>= n-sample 1000) (>= dt-ms 3600000)))
-          ;; flush stats
-          (do
-            (t/log!
-             {:level :info
-              :id :roughtime-server/stats
-              :msg "performance stats"
-              :data (update-vals sums #(quot % n-sample))})
-            (recur (System/currentTimeMillis) 0 (update-vals sums (constantly 0))))
+(def ^:private sample-limit 100000)
 
-          ;; accumulate
-          (recur t-start
-                 (inc n-sample)
-                 (merge-with + sums (update-vals v #(have integer? %))))))
-      (t/log! {:level :info :id ::stats-closed :msg "Stats channel closed."}))))
+(defn- deadline [] (a/timeout 60000))
+
+(defn- report! [counters trigger n sums]
+  (t/log! {:level :info
+           :id :roughtime-server/stats
+           :msg "UDP server statistics"
+           :data {:trigger trigger
+                  :counters (snapshot counters)
+                  :samples n
+                  :mean-ns (if (pos? n) (update-vals sums #(quot % n)) {})}}))
+
+(defn stats-loop
+  "Report cumulative server counts even when no successful sends produce
+  samples. Timing averages cover only the samples since the last report."
+  [stats-ch & [server-counters]]
+  (let [counters (or server-counters (counters))
+        first-tick (deadline)]
+    (a/go-loop [tick first-tick n 0 sums {}]
+      (let [[sample source] (a/alts! [tick stats-ch] :priority true)]
+        (cond
+          (= source tick)
+          (do (report! counters :interval n sums)
+              (recur (deadline) 0 {}))
+
+          (nil? sample)
+          (report! counters :shutdown n sums)
+
+          :else
+          (let [n (inc n)
+                sums (merge-with + sums (update-vals sample #(have integer? %)))]
+            (if (>= n sample-limit)
+              ;; Retain a single timer even at high sample rates.
+              (do (report! counters :sample-limit n sums)
+                  (recur tick 0 {}))
+              (recur tick n sums))))))))

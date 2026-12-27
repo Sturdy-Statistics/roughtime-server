@@ -1,6 +1,7 @@
 (ns roughtime-server.sender-test
   (:require [clojure.core.async :as a]
             [clojure.test :refer [deftest is testing]]
+            [roughtime-server.config :as config]
             [roughtime-server.sender :as sender]
             [roughtime-server.stats :as stats])
   (:import (java.net InetSocketAddress SocketException)
@@ -33,6 +34,22 @@
 (defn- check-stats [stats-ch expected-count]
   (is (= expected-count (count (take-while some? (repeatedly #(a/poll! stats-ch))))))
   (is (= [nil stats-ch] (a/alts!! [stats-ch] :default ::still-open))))
+
+(deftest standalone-sender-without-server-counters
+  (let [responses (a/chan 1)
+        termination (promise)
+        sent (atom 0)
+        socket (proxy [DatagramChannel] [(SelectorProvider/provider)]
+                 (send [_ _] (swap! sent inc) 1))]
+    (a/>!! responses [(reply 1) (reply 2)])
+    (a/close! responses)
+    (with-redefs [config/stats-queue-depth (constantly 2)]
+      (let [done (sender/run-sender! {:response-channel responses
+                                      :datagram-channel socket
+                                      :termination termination})]
+        (is (= done (second (a/alts!! [done (a/timeout 2000)]))))
+        (is (= 2 @sent))
+        (is (= {:stage :sender :cause nil} (deref termination 0 ::timeout)))))))
 
 (deftest per-request-latency-and-amortized-work
   (let [stats-ch (a/chan 1)

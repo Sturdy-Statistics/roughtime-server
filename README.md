@@ -326,6 +326,38 @@ up to another 200 ms for the receiver to exit.
 
 ## Performance Notes
 
+### Reading server statistics
+
+Look for `:roughtime-server/stats` in the structured logs. The collector
+reports every minute, including when no sends succeed. It also reports
+after 100,000 timing samples without resetting the minute timer. On shutdown
+it drains pending samples and attempts one final report. Shutdown does not
+wait for the collector, so this last log entry is best effort.
+
+The `:counters` map contains totals since this server started. Subtract
+successive snapshots to measure activity over an interval.
+
+| Counter | What increments it |
+| --- | --- |
+| `:received` | A datagram read from the UDP socket, before size checks |
+| `:invalid-size` | A size violation or a possibly truncated datagram |
+| `:overload-dropped` | An older request displaced from the full request queue |
+| `:rejected` | An invalid request, an unmatched identity, draft 01/02 in a batch, or a request received after intake closed |
+| `:response-failed` | A request affected by a response generation error, invalid signing window or oversized reply |
+| `:send-failed` | A UDP send that returned zero or raised a socket or destination error |
+| `:sent` | A reply accepted by the local UDP socket. Delivery to the client is unconfirmed. |
+| `:stats-dropped` | A lost timing sample for an already counted send |
+
+Counters update independently. Work in progress, a forced shutdown or a
+stage failure can leave a gap between received datagrams and outcomes.
+Do not infer overload from this gap. Use `:overload-dropped` directly.
+
+### Timing samples
+
+Each report includes its `:trigger` (`:interval`, `:sample-limit` or
+`:shutdown`), the number of samples since the previous report in `:samples`,
+and their averages in `:mean-ns`. With no samples the averages map is empty.
+
 The sender measures elapsed time in nanoseconds for each reply accepted by
 the UDP socket. `:total` runs from the return of the receive call through
 the end of that reply's send call. It excludes network transit.

@@ -83,7 +83,7 @@
   "start a background thread which reads responses from `response-channel`
   and sends them via `datagram-channel`"
   [opts]
-  (let [stats-ch (a/chan (config/stats-queue-depth))]
-    ;; start the stats loop
-    (stats/stats-loop stats-ch)
-    (a/thread (run-sender-loop! (assoc opts :stats-channel stats-ch)))))
+  (let [stats-ch (a/chan (config/stats-queue-depth))
+        counters (or (:counters opts) (stats/counters))]
+    (stats/stats-loop stats-ch counters)
+    (a/thread (run-sender-loop! (assoc opts :stats-channel stats-ch :counters counters)))))
