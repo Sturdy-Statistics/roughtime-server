@@ -76,6 +76,12 @@ clojure -M:run
 The server listens on `127.0.0.1:2002`. Copy the `:b64` value from
 `artifacts/longterm.pub` or the server's public key log entry.
 
+Run `clojure -M:run --help` to list the options without loading keys.
+Use `--port 12002` or the systemd unit's `:port 12002` syntax. Ports range
+from 1 to 65535. Unknown options, extra arguments and invalid values exit
+with status 1 before the server opens logs or checks credentials. Omit
+`--provision-identity` on normal starts. Values like `no` and `0` are invalid.
+
 ### 3. Verify a signed reply
 
 In a second terminal on the **same machine**, change to the root of the

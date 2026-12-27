@@ -2,7 +2,7 @@
   (:require
    [babashka.cli :as cli]
    [babashka.fs :as fs]
-   [taoensso.telemere :as t]))
+   [clojure.string :as str]))
 
 (def receive-buffer-size 4096)
 (def ietf-header-size 12)
@@ -34,17 +34,29 @@
    :tpm-secrets-dir "secrets"
    :artifacts-dir   "artifacts"})
 
-(defn usage
-  [spec]
-  (cli/format-opts (merge spec {:order (vec (keys (:spec spec)))})))
-
 (defn- pos-long? [x] (and (integer? x) (pos? x)))
 
+(defn- text-value? [s]
+  ;; A missing keyword-style value can consume the next option. Allow IPv6 ::1.
+  (and (string? s) (not (str/blank? s)) (not (re-find #"^(-\D|:[^:])" s))))
+
+(defn- option-error! [{:keys [option cause msg]}]
+  (throw (ex-info (cond
+                    (= option :port) "--port must be an integer from 1 to 65535"
+                    (= cause :coerce) (str "Missing or invalid value for --" (name option))
+                    (= cause :restrict) (str "Unknown option --" (name option))
+                    :else msg)
+                  {:option option})))
+
 (def ^:private spec
-  {:spec
+  {:exec-args defaults
+   :restrict true
+   :error-fn option-error!
+   :spec
    {;; server
-    :port            {:coerce :long   :desc "UDP port" :alias :p :validate pos-long?}
-    :host            {:coerce :string :desc "HTTP hostname"}
+    :help            {:coerce :boolean :desc "Show this help and exit" :alias :h}
+    :port            {:coerce :long   :desc "UDP port (1 to 65535)" :alias :p :validate #(<= 1 % 65535)}
+    :host            {:coerce :string :desc "UDP bind address" :validate text-value?}
     :provision-identity {:coerce :boolean :desc "Create a new signing identity once and exit"}
     ;; workers
     :num-workers     {:coerce :long   :desc "Number of Worker Threads"     :validate pos-long?}
@@ -61,18 +73,13 @@
     ;;
     :udp-buffer-size-mb   {:coerce :long :desc "UDP socket buffer size"    :validate pos-long?}
     ;; paths
-    :log-path        {:coerce :string :desc "Server log path"}
-    :tpm-secrets-dir {:coerce :string :desc "Path to dir with secrets ($CREDENTIALS_DIRECTORY in prod)"}
-    :artifacts-dir   {:coerce :string :desc "Path to dir for server artifacts"}}})
+    :log-path        {:coerce :string :validate text-value? :desc "Server log path"}
+    :tpm-secrets-dir {:coerce :string :validate text-value? :desc "Directory with password.bytes ($CREDENTIALS_DIRECTORY in production)"}
+    :artifacts-dir   {:coerce :string :validate text-value? :desc "Directory for server artifacts"}}})
 
-(defn- print-errors! [errors]
-  (binding [*out* *err*]
-    (doseq [e errors] (println e)))
-  (println (usage spec))
-  (t/stop-handlers!)
-  (flush)
-  (Thread/sleep 10)
-  (System/exit 1))
+(defn usage []
+  (str "clojure -M:run [options]\n\n"
+       (cli/format-opts (assoc spec :order (sort (keys (:spec spec)))))))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; State and public API
@@ -107,23 +114,28 @@
     (> max-batch-size 1024)
     "--max-batch-size must be at most 1024 to fit Google replies into minimum-size requests"))
 
+(defn- expand-arg [arg]
+  ;; babashka.cli splits on every '=' and treats --provision-identity= as true.
+  (let [[flag value :as parts] (if (str/starts-with? arg "--") (str/split arg #"=" 2) [arg])]
+    (when (and value (not (text-value? value)))
+      (throw (ex-info (str "Missing or invalid value for " flag) {})))
+    ;; The parser exempts its own namespace from :restrict.
+    (when (re-find #"^(--?|:)babashka\.cli/" flag)
+      (throw (ex-info (str "Unknown option " flag) {})))
+    ;; Automatic negation would turn --no-artifacts-dir into the path "false".
+    (when-let [[_ option] (re-matches #"(?:--|:)no-(.*)" flag)]
+      (when-not (= :boolean (get-in spec [:spec (keyword option) :coerce]))
+        (throw (ex-info (str "Unknown option " flag) {}))))
+    parts))
+
 (defn parse!
-  "Parse argv with babashka.cli, apply defaults & validation, and return
-  the final opts map."
+  "Return validated options or throw ExceptionInfo before starting the server."
   [argv]
-  (let [{:keys [opts errors]} (cli/parse-args argv
-                                              {:spec (:spec spec)
-                                               :exec-args defaults})]
-    (when (seq errors)
-      (print-errors! errors))
-
-    (when (or (:help opts) (:h opts))
-      (println (usage spec))
-      (t/stop-handlers!)
-      (System/exit 0))
-
+  (let [{:keys [opts args]} (cli/parse-args (mapcat expand-arg argv) spec)]
+    (when (seq args)
+      (throw (ex-info (str "Unexpected argument " (first args)) {:args args})))
     (when-let [error (size-error opts)]
-      (print-errors! [error]))
+      (throw (ex-info error {})))
     opts))
 
 (defn load!
@@ -133,7 +145,8 @@
    (load! nil))
   ([argv]
    (let [merged (parse! argv)]
-     (reset! config* merged)
+     (when-not (:help merged)
+       (reset! config* merged))
      merged)))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

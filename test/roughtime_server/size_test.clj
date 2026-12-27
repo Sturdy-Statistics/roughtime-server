@@ -1,6 +1,5 @@
 (ns roughtime-server.size-test
-  (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing]]
             [roughtime-protocol.request :as request]
             [roughtime-protocol.sign :as sign]
             [roughtime-protocol.util :as u]
@@ -13,18 +12,12 @@
 
 (set! *warn-on-reflection* true)
 
-(defn- parse-options [argv]
-  ;; Capture the diagnostic instead of letting the CLI exit the test JVM.
-  (with-redefs [config/print-errors! (fn [errors]
-                                      (throw (ex-info (str/join "\n" errors) {})))]
-    (config/parse! argv)))
-
 (deftest size-options-at-startup
   (let [limits (juxt :min-msg-size :max-msg-size :max-batch-size)]
-    (is (= [1012 2048 256] (limits (parse-options []))))
-    (is (= [1012 4080 1024] (limits (parse-options ["--max-msg-size" "4080"
+    (is (= [1012 2048 256] (limits (config/parse! []))))
+    (is (= [1012 4080 1024] (limits (config/parse! ["--max-msg-size" "4080"
                                                    "--max-batch-size" "1024"]))))
-    (is (= [1024 1024 1] (limits (parse-options ["--min-msg-size" "1024"
+    (is (= [1024 1024 1] (limits (config/parse! ["--min-msg-size" "1024"
                                                  "--max-msg-size" "1024"
                                                  "--max-batch-size" "1"])))))
   (doseq [[args diagnostic]
@@ -38,7 +31,7 @@
            [["--max-batch-size" "1025"] #"max-batch-size.*1024"]
            [["--max-batch-size" "0"] #"max-batch-size"]]]
     (testing (str args)
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo diagnostic (parse-options args))))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo diagnostic (config/parse! args))))))
 
 (defn- receive [^bytes datagram min-size max-size]
   ;; DatagramChannel discards the remainder if the receive buffer fills.
@@ -66,7 +59,7 @@
 (deftest configured-maximum-reaches-both-responders
   (let [lt (sign/gen-ed25519-kp)
         pub (:b64 (sign/format-public-key (.getPublic lt)))
-        opts (parse-options ["--max-msg-size" "4080" "--max-batch-size" "1024"])
+        opts (config/parse! ["--max-msg-size" "4080" "--max-batch-size" "1024"])
         google (request/make-request {:ver [0]})
         ietf (request/make-request {:msg-size 4080})
         short (request/make-request {:ver [0] :msg-size 1012})

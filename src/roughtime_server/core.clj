@@ -358,19 +358,28 @@
     (when-let [failure (await-termination termination)]
       (fail-pipeline! failure))))
 
+(defn run-cli
+  "Return an exit status for one-shot commands. The service manages its own shutdown."
+  [argv]
+  (let [opts (try (config/load! argv)
+                  (catch clojure.lang.ExceptionInfo ex {:error (ex-message ex)}))]
+    (cond
+      (:error opts) (do (binding [*out* *err*] (println (:error opts))) 1)
+      (:help opts) (do (println (config/usage)) 0)
+      :else
+      (do
+        (init-logging! (:log-path opts))
+        (init-bailey!)
+        (if (:provision-identity opts)
+          (do (keys/make-secrets) 0)
+          (run-service!))))))
+
 (defn -main [& argv]
   (try
-    (config/load! argv)
-    (init-logging! (config/log-path))
-    (init-bailey!)
-    (if (:provision-identity (config/config))
-      (do
-        (keys/make-secrets)
-        (t/stop-handlers!)
-        (flush)
-        (System/exit 0))
-      (run-service!))
-
+    (when-some [status (run-cli argv)]
+      (t/stop-handlers!)
+      (flush)
+      (System/exit status))
     (catch Exception e
       (print-stack-trace e)
       (t/log! {:level :fatal
