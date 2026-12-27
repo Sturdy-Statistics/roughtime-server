@@ -104,6 +104,30 @@
                             (#'core/init-bailey!)))
       (is (not (fs/exists? backup))))))
 
+(deftest missing-server-credential
+  (with-startup-inputs
+    (fn [password backup]
+      (spit (str backup) "present")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"credentials/password\.bytes"
+                            (#'core/init-bailey!)))
+      (is (not (fs/exists? password))))))
+
+(deftest provisioning-requires-the-binary-server-password
+  (fs/with-temp-dir [dir]
+    (let [password (fs/path dir "password.bytes")
+          opts {:artifacts-dir (str dir) :tpm-secrets-dir (str dir) :provision-identity true}
+          initialized? (atom false)]
+      (with-redefs [config/config (constantly opts)
+                    bailey/init! (fn [_] (reset! initialized? true))
+                    io/resource (constantly (io/as-url (fs/file dir)))]
+        (doseq [length [0 31 44]]
+          (spit (str password) (apply str (repeat length "x")))
+          (fs/set-posix-file-permissions password "r--------")
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"32 bytes" (#'core/init-bailey!)))
+          (fs/delete password))
+        (is (not @initialized?))
+        (is (empty? (fs/list-dir dir)))))))
+
 (deftest refuse-to-replace-either-half-of-the-backup-keypair
   ;; Cleanup removes the offline copy from the host. The public resource
   ;; left in the build checkout must still prevent accidental regeneration.

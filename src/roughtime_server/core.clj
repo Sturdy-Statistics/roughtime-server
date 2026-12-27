@@ -57,14 +57,16 @@
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; crypto
 
-(defn read-server-password!!
-  []
-  (let [p (fs/path (config/tpm-password-path))]
-    (when-not (fs/exists? p)
-      (throw (ex-info "password path not readable" {:p p})))
-    (-> p
-        (sfs/ensure-400)
-        (sfs/slurp-bytes))))
+(defn- require-credential! []
+  (let [path (config/tpm-password-path)]
+    (when-not (and (fs/regular-file? path) (fs/readable? path))
+      (throw (ex-info (str "Missing or unreadable server credential: " path
+                           ". Check --tpm-secrets-dir and the systemd credential or local setup.")
+                      {:path path})))
+    (sfs/ensure-400 path)))
+
+(defn read-server-password!! []
+  (sfs/slurp-bytes (require-credential!)))
 
 (defn rotate-bailey! [_time]
   (bailey/rotate-keys! read-server-password!!)
@@ -79,7 +81,15 @@
                            (if provision?
                              "Complete backup key setup before provisioning a new identity."
                              "Restore the original backup public key under resources/ and rebuild the JAR if applicable."))
-                      {:resource resource}))))
+                      {:resource resource})))
+    ;; Bailey wraps errors raised by its password callback. Check the path
+    ;; first so the startup error identifies the operator's missing input.
+    (let [path (require-credential!)]
+      ;; New credentials must be compatible with the recovery tools. Older
+      ;; installations may have used other lengths before explicit provisioning.
+      (when (and provision? (not= 32 (fs/size path)))
+        (throw (ex-info (str "Provisioning requires exactly 32 bytes in " path)
+                        {:path (str path)})))))
   (bailey/init! {:keychain-path (config/bailey-keychain-path)
                  :read-server-password!! read-server-password!!}))
 
