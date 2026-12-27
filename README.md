@@ -455,14 +455,13 @@ Once running, it should respond to valid RoughTime requests sent to that address
 
 ### Deployment notes
 
-For deployment on EC2, see **`DEPLOY.md`**, which documents a mostly automated setup that:
+The [EC2 deployment guide](DEPLOY.md) covers a mostly automated setup.
 
-- Seals secrets using **TPM-backed encryption**
-- Runs the server bound to **loopback only**
-- Uses a **strict systemd sandbox**
-- Proxies network traffic via **nginx**
+- [Provisioning](DEPLOY.md#4-provision-credentials-on-a-new-server) encrypts the server password with `systemd-creds` using automatic key selection.
+- The server listens on **loopback only** in a **strict systemd sandbox**.
+- **nginx** forwards external UDP traffic to the server.
 
-This setup is designed to minimize attack surface while keeping the RoughTime service externally accessible.
+If you require hardware binding, verify that the installed credential is bound to the host's TPM.
 
 ## License
 

@@ -150,7 +150,8 @@ result and compares the original bytes before installing
 `/etc/roughtime/password.bytes.cred`. The service receives the plaintext
 password from systemd at startup. The recipe specifies PCRs 0 and 2 and
 leaves [systemd's key selection](https://man7.org/linux/man-pages/man1/systemd-creds.1.html)
-on automatic. If hardware binding is required, confirm TPM support on the host.
+on automatic. If hardware binding is required, verify that the installed
+credential is bound to the host's TPM.
 
 ### Save the recovery material
 
