@@ -44,6 +44,8 @@
       ;; A successful untyped draft-12/13 fallback must not mask a failed TYPE probe.
       probe-error probe-error
       (not (zero? exit)) (str "Go client exited " exit " " (str/trim err))
+      (and (= version "v1") (not (re-find #"(?m)^=== Forced Version: RFC 10049 v1 ===$" out)))
+      "Missing forced RFC v1 probe"
       (and (= version "draft-12") (not (str/includes? out "14+ (TYPE)")))
       "Missing typed draft-12 response"
       (not (re-find #"(?m)^Amplification: +ok " out)) "Missing or failed UDP size check"
@@ -52,8 +54,11 @@
       :else (check-time midpoint local))))
 
 (defn- probe! [cli address public-key version]
-  (let [result (sh cli "-flex" "-addr" address "-pubkey" public-key
-                   "-ver" version "-retries" "1" "-timeout" "1s" "-scan-timeout" "6s")
+  ;; The pinned CLI checks signed SREP.VER against -ver but only prints VERS.
+  ;; Strict v1 also rejects the draft signature contexts accepted by -flex.
+  (let [args [cli "-addr" address "-pubkey" public-key "-ver" version
+              "-retries" "1" "-timeout" "1s" "-scan-timeout" "6s"]
+        result (apply sh (cond-> args (not= version "v1") (conj "-flex")))
         reason (check-result version result)]
     (if reason
       (println "FAIL" version reason)

@@ -2,11 +2,16 @@
 
 This repository implements a RoughTime server in Clojure.
 
-The server uses the [Sturdy Statistics](https://github.com/Sturdy-Statistics/roughtime-protocol) implementation of the [roughtime protocol](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15).
+The server uses the [Sturdy Statistics Roughtime protocol library](https://github.com/Sturdy-Statistics/roughtime-protocol#protocol-support).
 The server itself is built using `core.async` to batch responses.
 
 **IETF drafts 01 and 02 have partial support.** The server answers these drafts
 only when a request is alone in its batch. See [Batching](#3-batching) for the drop policy.
+
+**Untyped drafts 12 and 13 are unsupported.** Drafts 12–19 share the wire ID
+`0x8000000c`. A request without `TYPE` could be an older request or a malformed
+request from a newer client. The server follows the [draft 14 rule](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-14.html#section-5.1)
+for this ID, requiring `TYPE=0` in requests and sending `TYPE=1` in replies.
 
 ## Architecture Overview
 
@@ -180,15 +185,19 @@ This target only runs the client. It never starts or stops the server.
 
 ### Interpreting results
 
-The check invokes the Go client with `-flex -ver` separately for every enabled wire version. A broad scan alone can succeed with just one verified response.
+The check invokes the Go client with `-ver` separately for every enabled wire version.
+Google and draft probes use `-flex`. When the protocol library enables RFC v1,
+the check uses strict `-ver v1` so the client rejects draft signature contexts.
+A broad scan alone can succeed with just one verified response.
 Each selected version must authenticate, respect the UDP size limit, report the server's expected ten-second radius, and include the client's local receive time in the signed interval.
-The shared `draft-12` identifier must pass the typed probe used by drafts 14–15. An untyped fallback counts as a failure.
+The Go client calls `0x8000000c` `draft-12`. Only the typed probe for drafts 14–19 counts as a pass. An untyped fallback counts as a failure.
 Any failed version makes the command exit nonzero. The Go client may retry with a different padding size, so a pass covers at least one request size per version.
 The probes run sequentially, including drafts 01 and 02. A pass for either
 draft covers a single request. The [offline worker test](test/roughtime_server/worker_test.clj)
 checks mixed batches and reply destinations.
 
-Expect all 11 probes to pass on a full run.
+Expect 11 probes with the pinned protocol 0.3.0, or 12 with the sibling
+checkout that enables RFC v1.
 
 For diagnosis, restrict the versions or show the Go client's full output. A subset only reports on the selected versions.
 
