@@ -34,7 +34,8 @@
       (let [exchange (client/make-request
                       {:addresses [{:protocol "udp" :address (str "127.0.0.1:" port)}]
                        :public-key pin :version-no 0x8000000c :msg-size 1024})]
-        (check! (= :ok (client/validate-response exchange)) "Reply did not verify"))
+        (check! (= 0x8000000c (:response-version (client/process-time exchange)))
+                "Expected a verified typed draft reply"))
       (finally (stop!)))))
 
 ;; Run each stage in a fresh JVM. Use only the test host's resource directory,

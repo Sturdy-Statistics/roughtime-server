@@ -7,10 +7,12 @@ It *may* work on other RHEL-based instances, but this has not been tested.
 and [add the second listener](#upgrade-an-existing-proxy). Keep the existing
 credentials, signing identity and UDP 2002 rule.
 
-**Before advertising RFC v1**, verify the [candidate JAR](README.md#testing-a-specific-build)
-passes **12 of 12** unfiltered probes, including strict `v1`. The current
-[protocol pin](deps.edn) is 0.3.0. It passes 11 probes and can answer a v1
-offer with a signed draft. Opening UDP 5319 alone cannot enable v1.
+**Release preparation.** This branch builds against `../roughtime-protocol`
+for local testing. Before deploying, publish protocol 0.4.0 and pin that
+release in [deps.edn](deps.edn) so the server builds from one checkout.
+Verify the [candidate JAR](README.md#testing-a-specific-build) passes
+**12 of 12** unfiltered probes, including strict `v1`. An older server
+can answer a v1 offer with a signed draft. Opening UDP 5319 alone cannot enable v1.
 
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 
@@ -309,11 +311,9 @@ checks and omit `v1` from the backend probe.
 
 ### Test on the server
 
-With the [Go probe prerequisites](README.md#pre-deploy-interoperability-check)
-and an RFC-capable protocol dependency, run the first command to check
+With the [Go probe prerequisites](README.md#pre-deploy-interoperability-check),
+run the first command to check
 the backend. Run the other two after activating the nginx listeners.
-For a rehearsal with the sibling protocol checkout, add
-`RT_LOCAL_PROTOCOL=1` to each command.
 
 ```bash
 make -f server.mk predeploy-running RT_PUBKEY="$EXPECTED_PUBKEY" RT_PORT=12002 RT_VERSIONS="Google draft-12 v1"
@@ -328,15 +328,12 @@ drafts 14–19. These loopback checks bypass the external firewall.
 ### Test from another machine
 
 From the [client checkout](https://github.com/Sturdy-Statistics/roughtime-client#rfc-v1-and-typed-drafts),
-set `HOST` to the server's public IPv4 address. The commands below use
-the RFC-capable sibling checkout in `../roughtime-protocol`. Use `-M:run`
-for the first two checks with the pinned client, or for all three once
-the client ships with v1 support.
+set `HOST` to the server's public IPv4 address.
 
 ```bash
-clojure -M:local-protocol:run --address "${HOST}:2002" --public-key "$EXPECTED_PUBKEY" --version-no 0
-clojure -M:local-protocol:run --address "${HOST}:2002" --public-key "$EXPECTED_PUBKEY" --version-no 0x8000000c
-clojure -M:local-protocol:run --address "${HOST}:5319" --public-key "$EXPECTED_PUBKEY" --version-no 1
+clojure -M:run --address "${HOST}:2002" --public-key "$EXPECTED_PUBKEY" --version-no 0
+clojure -M:run --address "${HOST}:2002" --public-key "$EXPECTED_PUBKEY" --version-no 0x8000000c
+clojure -M:run --address "${HOST}:5319" --public-key "$EXPECTED_PUBKEY" --version-no 1
 ```
 
 Require `:response-version` **0**, **2147483660** and **1**, respectively,

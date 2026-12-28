@@ -8,14 +8,12 @@ $(DEBUG_CLI):
 
 # A standalone local check. Never fetch the server repo, stage a jar or restart a service.
 .PHONY: predeploy predeploy-running
-predeploy: $(DEBUG_CLI) ## Check a temporary loopback server (RT_JAR or RT_LOCAL_PROTOCOL=1)
+predeploy: $(DEBUG_CLI) ## Check a temporary loopback server (optional RT_JAR)
 predeploy-running: $(DEBUG_CLI) ## Check an existing loopback server (RT_PORT, RT_PUBKEY)
 
 predeploy predeploy-running:
 ifdef RT_JAR
 	clojure -Scp "$(RT_JAR):test" -M -m roughtime-server.interop "$<" "$@"
-else ifeq ($(RT_LOCAL_PROTOCOL),1)
-	clojure -M:local-protocol:interop "$<" "$@"
 else
 	clojure -M:interop "$<" "$@"
 endif

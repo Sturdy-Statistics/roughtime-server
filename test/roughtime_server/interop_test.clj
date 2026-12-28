@@ -6,11 +6,13 @@
             [roughtime-server.interop :as interop]))
 
 (deftest version-selection
-  (let [prefix (if (contains? protocol-config/supported-versions-set 1)
-                 ["Google" "v1"] ["Google"])]
-    (is (= (into prefix ["draft-01" "draft-02" "draft-03" "draft-04" "draft-06"
-                         "draft-08" "draft-09" "draft-10" "draft-11" "draft-12"])
-           (interop/selected-versions nil))))
+  (let [required ["Google" "v1" "draft-01" "draft-02" "draft-03" "draft-04" "draft-06"
+                  "draft-08" "draft-09" "draft-10" "draft-11" "draft-12"]]
+    (is (= required (interop/selected-versions nil)))
+    (testing "A stale protocol dependency cannot silently skip the strict v1 probe"
+      (with-redefs [protocol-config/supported-versions (remove #{1} protocol-config/supported-versions)]
+        (is (= required (interop/selected-versions nil)))
+        (is (= ["Google"] (interop/selected-versions "Google"))))))
   (is (= ["draft-02" "Google"] (interop/selected-versions " draft-02  Google ")))
   (doseq [selection ["" " " "draft-07" "draft-08 unknown"]]
     (is (thrown? clojure.lang.ExceptionInfo (interop/selected-versions selection)))))

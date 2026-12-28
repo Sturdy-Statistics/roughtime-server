@@ -2,7 +2,6 @@
   "Opt-in UDP integration check against Tanner Ryan's independent Go client."
   (:require [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
-            [roughtime-protocol.config :as protocol-config]
             [roughtime-protocol.sign :as sign]
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
@@ -11,17 +10,16 @@
   (:import (java.time Duration Instant)
            (java.time.format DateTimeParseException)))
 
-(defn- version-name [v]
-  (case v
-    0 "Google"
-    1 "v1"
-    (format "draft-%02d" (- v 0x80000000))))
+;; Keep the release checks independent of the protocol library under test.
+;; Otherwise an old JAR can pass by omitting v1 from its supported versions.
+(def ^:private release-probes
+  ["Google" "v1" "draft-01" "draft-02" "draft-03" "draft-04" "draft-06"
+   "draft-08" "draft-09" "draft-10" "draft-11" "draft-12"])
 
 (defn selected-versions [selection]
-  (let [all (mapv version-name protocol-config/supported-versions)
-        versions (if selection (str/split (str/trim selection) #"\s+") all)]
-    (when-not (and (seq versions) (every? (set all) versions))
-      (throw (ex-info (str "Choose RT_VERSIONS from " (str/join " " all)) {})))
+  (let [versions (if selection (str/split (str/trim selection) #"\s+") release-probes)]
+    (when-not (and (seq versions) (every? (set release-probes) versions))
+      (throw (ex-info (str "Choose RT_VERSIONS from " (str/join " " release-probes)) {})))
     versions))
 
 (defn- check-time [midpoint local]

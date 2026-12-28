@@ -49,9 +49,10 @@ for the failure and restart policy.
 
 ## Quick Start
 
-The Clojure CLI downloads
-[roughtime-protocol 0.3.0](https://clojars.org/com.sturdystats/roughtime-protocol/versions/0.3.0)
-from Clojars on first use. Only the server checkout is needed to start the service.
+Until protocol 0.4.0 is published, this branch uses the
+[protocol checkout](https://github.com/Sturdy-Statistics/roughtime-protocol)
+at `../roughtime-protocol`. Check out `codex/roughtime-rfc10049` in both
+repositories before provisioning, testing or building from source.
 
 ### 1. Provision a fresh development checkout
 
@@ -109,19 +110,17 @@ see the [temporary Go client check](#pre-deploy-interoperability-check).
 
 ### Check RFC v1 and typed drafts locally
 
-The pinned protocol 0.3.0 predates RFC v1. With all three RFC branches
-checked out side by side, the client can test this server over both IPv4
-and IPv6 loopback without provisioning keys. From `roughtime-client` run
-`clojure -X:local-protocol:test:loopback`. The test uses disposable keys and
-ephemeral ports.
+With all three RFC branches checked out side by side, run
+`clojure -X:test:loopback` from `roughtime-client`. This checks signed
+IPv4 and IPv6 exchanges using disposable keys and ephemeral ports.
 
 For a manual check with the identity from step 1, start the server with
-`clojure -M:local-protocol:run --port 5319` from this repository.
+`clojure -M:run --port 5319` from this repository.
 In the client checkout set `KEY` to the Base64 public key from step 2.
 
 ```bash
-clojure -M:local-protocol:run --address 127.0.0.1:5319 --public-key "$KEY" --version-no 1
-clojure -M:local-protocol:run --address 127.0.0.1:5319 --public-key "$KEY" --version-no 0x8000000c
+clojure -M:run --address 127.0.0.1:5319 --public-key "$KEY" --version-no 1
+clojure -M:run --address 127.0.0.1:5319 --public-key "$KEY" --version-no 0x8000000c
 ```
 
 Expect `:response-version` to be `1` and `2147483660`, respectively. The
@@ -190,10 +189,6 @@ clojure -T:build uber &&
   make -f server.mk predeploy RT_JAR="$jar"
 ```
 
-For protocol development, `make -f server.mk predeploy RT_LOCAL_PROTOCOL=1`
-tests the server from source with the checkout at `../roughtime-protocol`.
-The default check uses the release pinned in `deps.edn`.
-
 ### Checking an already running server
 
 ```sh
@@ -208,9 +203,10 @@ This target only runs the client. It never starts or stops the server.
 
 ### Interpreting results
 
-The check invokes the Go client with `-ver` separately for every enabled wire version.
-Google and draft probes use `-flex`. When the protocol library enables RFC v1,
-the check uses strict `-ver v1` so the client rejects draft signature contexts.
+The unfiltered release check requires **12 of 12** probes, even if a stale
+JAR advertises fewer versions. Each probe invokes the Go client with `-ver`.
+Google and draft probes use `-flex`. The strict `-ver v1` probe rejects
+draft signature contexts.
 A broad scan alone can succeed with just one verified response.
 Each selected version must authenticate, respect the UDP size limit, report the server's expected ten-second radius, and include the client's local receive time in the signed interval.
 The Go client calls `0x8000000c` `draft-12`. Only the typed probe for drafts 14–19 counts as a pass. An untyped fallback counts as a failure.
@@ -218,9 +214,6 @@ Any failed version makes the command exit nonzero. The Go client may retry with 
 The probes run sequentially, including drafts 01 and 02. A pass for either
 draft covers a single request. The [offline worker test](test/roughtime_server/worker_test.clj)
 checks mixed batches and reply destinations.
-
-Expect 11 probes with the pinned protocol 0.3.0, or 12 with the sibling
-checkout that enables RFC v1.
 
 For diagnosis, restrict the versions or show the Go client's full output. A subset only reports on the selected versions.
 
@@ -491,7 +484,7 @@ For routine maintenance, follow [Update Amazon Linux 2023 and Java](OS_UPDATE.md
   and **UDP 5319** for RFC v1 to that same backend. Both ports use one public
   key. The request determines the wire version.
 
-The pinned protocol 0.3.0 cannot sign RFC v1 replies. When upgrading, deploy
+Servers running protocol 0.3.0 cannot sign RFC v1 replies. When upgrading, deploy
 an RFC-capable JAR, [update nginx separately](DEPLOY.md#upgrade-an-existing-proxy)
 and [verify both ports](DEPLOY.md#6-test-the-server) with the original key.
 
