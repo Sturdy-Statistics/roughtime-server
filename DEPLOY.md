@@ -3,9 +3,14 @@
 This guide covers deploying the server to an Amazon Linux 2023 instance.
 It *may* work on other RHEL-based instances, but this has not been tested.
 
-The build resolves `roughtime-protocol` 0.3.0 from Clojars as pinned in
-[`deps.edn`](deps.edn). Run the [JAR check](README.md#testing-a-specific-build)
-on the candidate build before installing it.
+**For an existing server**, follow [Subsequent updates](#subsequent-updates)
+and [add the second listener](#upgrade-an-existing-proxy). Keep the existing
+credentials, signing identity and UDP 2002 rule.
+
+**Before advertising RFC v1**, verify the [candidate JAR](README.md#testing-a-specific-build)
+passes **12 of 12** unfiltered probes, including strict `v1`. The current
+[protocol pin](deps.edn) is 0.3.0. It passes 11 probes and can answer a v1
+offer with a signed draft. Opening UDP 5319 alone cannot enable v1.
 
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 
@@ -21,8 +26,9 @@ support on compatible hosts.
 | **Zero-Privilege**    | Runs as a dedicated `roughtime` user with no ability to gain new privileges (`NoNewPrivileges`).        |
 | **Invisible Process** | The server cannot see other system processes or user home directories.                                  |
 
-Even if the application were compromised, it is physically prevented by the kernel from opening any network sockets except for UDP 12002.
-It cannot "call home" or act as a botnet node because of the `SocketBindDeny=any` and `IPAddressDeny=any` directives
+The [systemd unit](conf/roughtime.service) binds the JVM to `127.0.0.1:12002`.
+Only nginx needs public listeners. Both ports use the same backend and
+long-term public key.
 
 ## ❗ Security Trade-offs
 
@@ -71,9 +77,9 @@ sudo dnf install -y make git
 git clone https://github.com/Sturdy-Statistics/roughtime-server.git
 ```
 
-> ⚠️ NOTE: All of the following commands run from inside `~/roughtime-server`
+Run the server commands below from `~/roughtime-server`.
 
-This will install Java, the Clojure CLI, and Nginx.
+The setup target installs Java, the Clojure CLI and nginx.
 It will also create an unprivileged user to run the server and create some necessary directories.
 
 ```bash
@@ -82,47 +88,103 @@ make -f bootstrap.mk setup
 
 ## 2. Configure Nginx (UDP Proxy)
 
-Roughtime operates over UDP.
-Standard Nginx configurations are usually set up for HTTP (TCP).
-We need to ensure a `stream` block exists.
+The [stream configuration](conf/nginx-roughtime.conf) uses two IPv4
+[UDP listeners](https://nginx.org/en/docs/stream/ngx_stream_core_module.html#listen)
+and one upstream. The server selects the wire version from each request.
+Either listener can carry any version the deployed JAR supports.
 
-### Step A: Run the Nginx Bootstrap
+| Public UDP port | Clients | Private UDP upstream |
+| --- | --- | --- |
+| 2002 | Existing Google and draft clients | `127.0.0.1:12002` |
+| 5319 | [RFC 10049 v1](https://www.rfc-editor.org/rfc/rfc10049.html#section-12.1) clients | `127.0.0.1:12002` |
 
-Try running the Nginx configuration script first:
+### Set up a new proxy
 
-```bash
-make -f bootstrap.mk nginx
-```
+Step 1 installs `nginx` and `nginx-mod-stream`. In `/etc/nginx/nginx.conf`,
+place this block outside `http {}`. If a top-level `stream {}` block already
+exists, add the include there once.
 
-### Step B: Manual Fix (If Required)
-
-If the command above fails with an error about the `stream` context, you must manually edit `/etc/nginx/nginx.conf`.
-
-Add this block at the **top level** of the file (outside the `http {}` block):
-
-> ⚠️ NOTE: this requires manually editing the file!
-
-`/etc/nginx/nginx.conf`
-```conf
-# At top level (outside http {})
+```nginx
 stream {
     include /etc/nginx/stream.conf.d/*.conf;
 }
 ```
 
-After saving, re-run the bootstrap to finalize the setup.
-
-```
-sudo make -f bootstrap.mk nginx
+```bash
+make -f bootstrap.mk nginx-config
 ```
 
-This installs a UDP forwarding rule (`conf/nginx-roughtime.conf`) into `/etc/nginx/stream.conf.d/` and reloads Nginx.
+This installs `00-json_stream_log.conf` and `roughtime_serve.conf` in
+`/etc/nginx/stream.conf.d/`. Continue with [validation](#validate-and-activate).
+
+### Upgrade an existing proxy
+
+`make -f server.mk deploy` leaves nginx untouched. First run the
+[backend check on port 12002](#test-on-the-server). Check that UDP 5319 is free
+and keep its ingress closed during setup. Review the installed file for
+local changes. The commands below assume the standard paths and an unchanged
+[JSON log format](conf/json_stream.conf).
+
+```bash
+sudo ss -lunp 'sport = :5319'
+snippet=/etc/nginx/stream.conf.d/roughtime_serve.conf
+sudo diff -u "$snippet" conf/nginx-roughtime.conf
+```
+
+If the only functional change is the new listener, save the previous file
+outside the include glob and install the updated snippet. Record the backup
+path for [rollback](#roll-back-the-nginx-listener).
+
+```bash
+backup=$(sudo mktemp -d /etc/nginx/roughtime-backup.XXXXXXXX) &&
+  sudo cp -p "$snippet" "$backup/" &&
+  echo "$backup" &&
+  sudo install -m 0644 conf/nginx-roughtime.conf "$snippet"
+```
+
+For a customized installation, back up the active file and add
+`listen 5319 udp reuseport;` beside the existing UDP 2002 listener in the
+same `server` block. Keep a single copy of the upstream and server definitions.
+
+### Validate and activate
+
+Use [`nginx -T`](https://nginx.org/en/docs/switches.html) to check the
+configuration on disk. A valid but empty `stream` block can pass a syntax
+check. Confirm that both files appear, both `listen` lines specify UDP,
+and the upstream is `127.0.0.1:12002`.
+
+```bash
+sudo nginx -T | grep -E 'stream\.conf\.d/(00-json_stream_log|roughtime_serve)\.conf|listen (2002|5319) udp|server 127\.0\.0\.1:12002|proxy_pass roughtime_udp_backend'
+```
+
+After successful validation, run `make -f bootstrap.mk nginx-enable` on
+a new host to enable and start nginx. If nginx was already running, run
+`make -f bootstrap.mk nginx-test` to test and reload. Check the live sockets.
+
+```bash
+sudo ss -lunp '( sport = :2002 or sport = :5319 or sport = :12002 )'
+```
+
+Expect nginx on both public ports. Once the service starts in step 5, Java
+should appear only on `127.0.0.1:12002`. Leave the unit's bind restrictions
+in place.
 
 ## 3. Firewall Configuration
 
-Ensure your cloud provider's firewall (e.g., AWS Security Group) allows incoming traffic on:
+Use separate inbound **Custom UDP** rules in the EC2 security group and
+mirror them in any host firewall. Check [all security groups attached to
+the instance](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html)
+for broader rules. Never open the range 2002–5319. Roughtime needs no TCP
+rule. Keep 12002 private.
 
-* **Port 2002 (UDP)**: The Roughtime protocol port.
+- **UDP 2002** — Preserve access for existing clients.
+- **UDP 5319** — Leave ingress closed with protocol 0.3.0. Add this rule
+  only after the candidate JAR passes 12/12 probes and the
+  [local v1 checks](#test-on-the-server) pass on 12002 and 5319.
+
+Limit each new rule to the test client's public IPv4 address (`/32`).
+After [signed checks from another machine](#test-from-another-machine)
+pass on that port, expand access to the intended clients and repeat the checks.
 
 ## 4. Provision credentials on a new server
 
@@ -220,41 +282,93 @@ If files are missing, stop the service and follow the [recovery instructions](RE
 
 ### Subsequent Updates
 
-When you have pushed new code to your repository, use the `deploy` target to perform an update:
+Deploy the new JAR first. Keep the UDP 2002 rule and check signed replies
+before and after the service restart. To add UDP 5319, follow the
+[proxy upgrade](#upgrade-an-existing-proxy) and [firewall steps](#3-firewall-configuration)
+separately. No new keys, second JVM or systemd changes are needed.
 
 ```bash
 make -f server.mk deploy
 ```
 
-This command will:
-1. Pull the latest code.
-2. Build a new Clojure Uberjar.
-3. Promote the new jar to the `current-standalone.jar` symlink.
-4. Conditionally restart the `systemd` service and tail the logs.
+This pulls the latest code, builds a new Uberjar and updates the
+`current-standalone.jar` symlink. It installs the service unit if needed,
+restarts the service and tails the logs. Expect a brief interruption while
+the JVM restarts.
 
 > **Note:** these commands tail the server logs.
-> You can exit out with `^C`; this simply exits `journalctl` and does not stop the server.
+> Press `Ctrl-C` to exit `journalctl`. The server keeps running.
 > (You can stop the server using the `server-stop` target.)
 
 ## 6. Test the Server
 
-Once the server is running, you can test it on a different machine using a RoughTime client.
-If you use [ours](https://github.com/Sturdy-Statistics/roughtime-client), you can run:
+Set `EXPECTED_PUBKEY` on each test machine to the Base64 Ed25519 public
+key recorded independently for this server. Use the same key for all
+checks. For a 0.3.0 installation, run only the Google and typed draft
+checks and omit `v1` from the backend probe.
 
-```
-clj -M:run :address "<YOUR-IP>:2002" :protocol "udp" :public-key "<YOUR-KEY-B64>" :version-no "0x8000000c"
+### Test on the server
+
+With the [Go probe prerequisites](README.md#pre-deploy-interoperability-check)
+and an RFC-capable protocol dependency, run the first command to check
+the backend. Run the other two after activating the nginx listeners.
+For a rehearsal with the sibling protocol checkout, add
+`RT_LOCAL_PROTOCOL=1` to each command.
+
+```bash
+make -f server.mk predeploy-running RT_PUBKEY="$EXPECTED_PUBKEY" RT_PORT=12002 RT_VERSIONS="Google draft-12 v1"
+make -f server.mk predeploy-running RT_PUBKEY="$EXPECTED_PUBKEY" RT_PORT=2002 RT_VERSIONS="Google draft-12"
+make -f server.mk predeploy-running RT_PUBKEY="$EXPECTED_PUBKEY" RT_PORT=5319 RT_VERSIONS=v1
 ```
 
-Your server should support earlier versions as well, such as:
+Expect 3/3, 2/2 and 1/1 passes respectively. The Go tool calls the typed
+draft wire ID `draft-12`. The probe requires the typed format used by
+drafts 14–19. These loopback checks bypass the external firewall.
 
+### Test from another machine
+
+From the [client checkout](https://github.com/Sturdy-Statistics/roughtime-client#rfc-v1-and-typed-drafts),
+set `HOST` to the server's public IPv4 address. The commands below use
+the RFC-capable sibling checkout in `../roughtime-protocol`. Use `-M:run`
+for the first two checks with the pinned client, or for all three once
+the client ships with v1 support.
+
+```bash
+clojure -M:local-protocol:run --address "${HOST}:2002" --public-key "$EXPECTED_PUBKEY" --version-no 0
+clojure -M:local-protocol:run --address "${HOST}:2002" --public-key "$EXPECTED_PUBKEY" --version-no 0x8000000c
+clojure -M:local-protocol:run --address "${HOST}:5319" --public-key "$EXPECTED_PUBKEY" --version-no 1
 ```
-clj -M:run :address "<YOUR-IP>:2002" :protocol "udp" :public-key "<YOUR-KEY-B64>" :version-no "0x00"
-```
+
+Require `:response-version` **0**, **2147483660** and **1**, respectively,
+with `:radi-micros 10000000` and clock skew within that radius. A signed
+fallback can exit successfully. Only **1** on UDP 5319 verifies the RFC path.
+
+If the direct check passes but the proxy checks fail, inspect the listeners
+and `/var/log/nginx/roughtime-udp.error.log`. After the five-second log
+flush, look in `/var/log/nginx/roughtime-udp.access.log` for each
+`server_port` and the same `upstream_addr` of `127.0.0.1:12002`. If only
+the external tests fail, check the public address and ingress rules.
 
 ## 7. Rollbacks
 
-If a deployment introduces a bug, you can revert to the previous stable version in seconds.
-Sturdy Statistics keeps the last 5 releases by default.
+### Roll back the nginx listener
+
+If adding 5319 fails, withdraw the new UDP 5319 ingress rule and keep
+2002 open. Restore the previous snippet using the backup directory recorded
+during the upgrade. For a custom setup, restore the corresponding active file.
+
+```bash
+sudo install -m 0644 "${backup:?set backup to the saved directory}/roughtime_serve.conf" \
+  /etc/nginx/stream.conf.d/roughtime_serve.conf &&
+  make -f bootstrap.mk nginx-test
+```
+
+Check the [live sockets](#validate-and-activate) and repeat both external
+UDP 2002 checks with the original key. The JAR rollback commands below
+leave nginx and firewall rules untouched. Withdraw 5319 before reverting
+to a release without v1 support.
+
+Sturdy Statistics keeps the last 5 JAR releases by default.
 
 ### List Available Releases
 

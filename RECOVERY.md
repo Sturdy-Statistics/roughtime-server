@@ -176,5 +176,9 @@ After success, confirm your offline backup is current, then run
 `make -f bootstrap.mk clean-secrets` on each machine using the default
 staging path. Remove any separate temporary working copies securely.
 
+After restoring nginx and the firewall rules, [verify signed replies from
+another machine](DEPLOY.md#test-from-another-machine) with the original key.
+Check UDP 2002 and, if RFC v1 was deployed, UDP 5319 as well.
+
 For a local rehearsal with disposable credentials, run
 [`clojure -M:recovery-test`](README.md#provisioning-and-recovery).

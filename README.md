@@ -128,6 +128,7 @@ Expect `:response-version` to be `1` and `2147483660`, respectively. The
 server selects the version from each packet on the same UDP listener.
 [RFC 10049 assigns UDP 5319](https://www.rfc-editor.org/rfc/rfc10049.html#section-12.1).
 This command starts one listener on port 5319. The default port is 2002.
+For both ports on one host, see the [nginx deployment](#deployment-notes).
 
 ### Troubleshooting startup
 
@@ -475,13 +476,9 @@ it before restarting the service. Never run provisioning to repair a lost key.
 
 ### Verifying operation
 
-By default, the server listens on:
-
-```
-127.0.0.1:2002
-```
-
-Once running, it should respond to valid RoughTime requests sent to that address.
+The standalone server defaults to `127.0.0.1:2002`. Use the
+[running-server check](#checking-an-already-running-server) to verify a
+signed response. The systemd deployment uses a different loopback port.
 
 ### Deployment notes
 
@@ -489,8 +486,14 @@ The [EC2 deployment guide](DEPLOY.md) covers a mostly automated setup.
 For routine maintenance, follow [Update Amazon Linux 2023 and Java](OS_UPDATE.md).
 
 - [Provisioning](DEPLOY.md#4-provision-credentials-on-a-new-server) encrypts the server password with `systemd-creds` using automatic key selection.
-- The server listens on **loopback only** in a **strict systemd sandbox**.
-- **nginx** forwards external UDP traffic to the server.
+- The [systemd service](conf/roughtime.service) listens only on `127.0.0.1:12002`.
+- [nginx](conf/nginx-roughtime.conf) forwards **UDP 2002** for existing clients
+  and **UDP 5319** for RFC v1 to that same backend. Both ports use one public
+  key. The request determines the wire version.
+
+The pinned protocol 0.3.0 cannot sign RFC v1 replies. When upgrading, deploy
+an RFC-capable JAR, [update nginx separately](DEPLOY.md#upgrade-an-existing-proxy)
+and [verify both ports](DEPLOY.md#6-test-the-server) with the original key.
 
 If you require hardware binding, verify that the installed credential is bound to the host's TPM.
 

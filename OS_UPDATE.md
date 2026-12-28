@@ -150,9 +150,12 @@ changing credentials.
 
 ### From a separate client machine
 
-Use the [client checkout](https://github.com/Sturdy-Statistics/roughtime-client)
-to verify signed replies through nginx on UDP 2002. For the Sturdy Statistics
-server, run both presets from the client repository.
+For a server offering RFC v1, repeat the
+[external checks on UDP 2002 and 5319](DEPLOY.md#test-from-another-machine)
+with the original public key. Require `:response-version 1` on 5319.
+
+For the Sturdy Statistics deployment serving only UDP 2002, run both
+presets from the [client checkout](https://github.com/Sturdy-Statistics/roughtime-client).
 
 ```bash
 clojure -M:run :server-name SturdyStatistics
@@ -160,7 +163,7 @@ clojure -M:run :server-name SturdyStatistics-goog
 ```
 
 For another server, use the [explicit address and trusted public key](DEPLOY.md#6-test-the-server)
-instead. Expect `:response-version` values `2147483660` (draft 12) and `0`
+instead. Expect `:response-version` values `2147483660` (typed drafts 14–19) and `0`
 (Google), a ten-second radius (`:radi-micros 10000000`) and a clock skew
 within that radius. If a public check fails, the [running-server check](README.md#checking-an-already-running-server)
 can test the backend directly on port 12002 using the same trusted key.
