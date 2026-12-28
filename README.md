@@ -49,10 +49,10 @@ for the failure and restart policy.
 
 ## Quick Start
 
-Until protocol 0.4.0 is published, this branch uses the
-[protocol checkout](https://github.com/Sturdy-Statistics/roughtime-protocol)
-at `../roughtime-protocol`. Check out `codex/roughtime-rfc10049` in both
-repositories before provisioning, testing or building from source.
+The server builds and runs from this checkout alone. On first use, the
+Clojure CLI downloads
+[roughtime-protocol 0.4.0](https://clojars.org/com.sturdystats/roughtime-protocol/versions/0.4.0)
+from Clojars.
 
 ### 1. Provision a fresh development checkout
 
@@ -110,9 +110,10 @@ see the [temporary Go client check](#pre-deploy-interoperability-check).
 
 ### Check RFC v1 and typed drafts locally
 
-With all three RFC branches checked out side by side, run
-`clojure -X:test:loopback` from `roughtime-client`. This checks signed
-IPv4 and IPv6 exchanges using disposable keys and ephemeral ports.
+For the optional UDP test, check out the [client](https://github.com/Sturdy-Statistics/roughtime-client)
+at `../roughtime-client` with protocol 0.4.0. Run `clojure -X:test:loopback`
+from that client checkout to check signed IPv4 and IPv6 exchanges using
+disposable keys and ephemeral ports.
 
 For a manual check with the identity from step 1, start the server with
 `clojure -M:run --port 5319` from this repository.

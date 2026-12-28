@@ -7,12 +7,10 @@ It *may* work on other RHEL-based instances, but this has not been tested.
 and [add the second listener](#upgrade-an-existing-proxy). Keep the existing
 credentials, signing identity and UDP 2002 rule.
 
-**Release preparation.** This branch builds against `../roughtime-protocol`
-for local testing. Before deploying, publish protocol 0.4.0 and pin that
-release in [deps.edn](deps.edn) so the server builds from one checkout.
-Verify the [candidate JAR](README.md#testing-a-specific-build) passes
+**Before advertising RFC v1**, verify the [candidate JAR](README.md#testing-a-specific-build) passes
 **12 of 12** unfiltered probes, including strict `v1`. An older server
 can answer a v1 offer with a signed draft. Opening UDP 5319 alone cannot enable v1.
+The [server dependency](deps.edn) pins protocol 0.4.0 from Clojars.
 
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 
