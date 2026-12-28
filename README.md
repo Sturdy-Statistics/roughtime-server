@@ -107,6 +107,28 @@ A verified response includes `:midp` and `:skew`. Stop the server with
 Ctrl-C. To check interoperability without provisioning a local identity,
 see the [temporary Go client check](#pre-deploy-interoperability-check).
 
+### Check RFC v1 and typed drafts locally
+
+The pinned protocol 0.3.0 predates RFC v1. With all three RFC branches
+checked out side by side, the client can test this server over both IPv4
+and IPv6 loopback without provisioning keys. From `roughtime-client` run
+`clojure -X:local-protocol:test:loopback`. The test uses disposable keys and
+ephemeral ports.
+
+For a manual check with the identity from step 1, start the server with
+`clojure -M:local-protocol:run --port 5319` from this repository.
+In the client checkout set `KEY` to the Base64 public key from step 2.
+
+```bash
+clojure -M:local-protocol:run --address 127.0.0.1:5319 --public-key "$KEY" --version-no 1
+clojure -M:local-protocol:run --address 127.0.0.1:5319 --public-key "$KEY" --version-no 0x8000000c
+```
+
+Expect `:response-version` to be `1` and `2147483660`, respectively. The
+server selects the version from each packet on the same UDP listener.
+[RFC 10049 assigns UDP 5319](https://www.rfc-editor.org/rfc/rfc10049.html#section-12.1).
+This command starts one listener on port 5319. The default port is 2002.
+
 ### Troubleshooting startup
 
 | Missing input | What to check |
