@@ -225,6 +225,33 @@ make -f server.mk predeploy-running RT_VERSIONS="draft-02" RT_VERBOSE=1
 
 Run `clojure -X:test` for the offline tests. They do not require Go or a running server.
 
+### Experimental P-384 loopback with Roughenough
+
+The [opt-in test](roughenough/roughtime_server/roughenough_test.clj) runs the
+Rust client against this server's UDP pipeline. It binds to `127.0.0.1` on
+an OS-assigned port, generates a disposable P-384 identity in memory and
+stops the pipeline afterward. It skips provisioning, stored keys and rotation.
+The regular server still uses Ed25519 and the Go check still covers 12 versions.
+
+Only the `:roughenough` alias selects the development protocol checkout at
+`../roughtime-protocol` (tested at `e70d7f8` on `codex/roughtime-p384-verify`).
+From the server checkout, build the [pinned Rust client](https://github.com/int08h/roughenough/tree/aa28f53a3ce0df7f975a1d612d991ea480a35abd)
+with Rust 1.94.1 and Cargo. Skip the clone if that checkout already exists.
+
+```sh
+git clone https://github.com/int08h/roughenough.git ../roughenough
+git -C ../roughenough checkout --detach aa28f53a3ce0df7f975a1d612d991ea480a35abd
+(cd ../roughenough && cargo build --locked -p roughenough-client --bin roughenough_client)
+
+ROUGHENOUGH_CLIENT="$PWD/../roughenough/target/debug/roughenough_client" \
+  clojure -X:test:roughenough
+```
+
+The client must authenticate the time and 10-second radius with the
+correct public key, time out with a different valid key, then succeed
+again with the original key. The wrong key changes the request's `SRV`
+selector, so the server drops that request.
+
 ## Design Principles
 
 ### 1. Queue capacities

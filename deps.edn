@@ -19,6 +19,11 @@
            {:extra-paths ["test"]
             :main-opts ["-m" "roughtime-server.interop"]}
 
+           :roughenough
+           {:extra-paths ["roughenough"]
+            :override-deps {com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}
+            :exec-args {:dirs ["roughenough"]}}
+
            :recovery
            {:main-opts ["-m" "roughtime-server.recovery"]}
 
