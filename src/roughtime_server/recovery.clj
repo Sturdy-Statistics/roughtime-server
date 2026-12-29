@@ -3,7 +3,6 @@
   initialization can create a keychain if the original is missing."
   (:require [babashka.fs :as fs]
             [bailey.util :refer [zero-byte-array]]
-            [roughtime-protocol.sign :as ed]
             [roughtime-server.keys :as keys]
             [sturdy.fs :as sfs]
             [taoensso.tempel :as tempel]))
@@ -26,25 +25,26 @@
            (finally (zero-byte-array pw))))))
 
 (defn- read-identity [dir expected-key]
-  (let [public (input dir "longterm.pub")]
-    (when-not (and (seq expected-key) (= expected-key (:b64 (sfs/slurp-edn public))))
+  (let [public (sfs/slurp-edn (input dir "longterm.pub"))]
+    (when-not (and (seq expected-key) (= expected-key (:b64 public)))
       (fail! "longterm.pub differs from the original trusted Roughtime public key"))
-    {:backup-pub (tempel/keychain-thaw-public (sfs/slurp-bytes (input dir "backup_pub.key")))
+    {:public public
+     :backup-pub (tempel/keychain-thaw-public (sfs/slurp-bytes (input dir "backup_pub.key")))
      :encrypted-key (sfs/slurp-bytes (input dir "longterm.prv.bytes"))
      :encrypted-keychain (sfs/slurp-bytes (input dir "bailey-keychain.encrypted"))}))
 
-(defn- verify-identity! [{:keys [encrypted-key encrypted-keychain]} password expected-key]
+(defn- verify-identity! [{:keys [public encrypted-key encrypted-keychain]} password]
   (let [kc (or (tempel/keychain-decrypt encrypted-keychain {:password password})
                (fail! "The staged password cannot unlock the Bailey keychain"))
         pkcs8 (tempel/decrypt-with-symmetric-key encrypted-key kc)]
     (try
-      (keys/mint-verified-certificate (ed/pkcs8->private-key pkcs8) expected-key 60)
+      (keys/mint-from-pkcs8 pkcs8 public 60)
       true
       (finally (zero-byte-array pkcs8)))))
 
 (defn verify! [stage expected-key]
   (let [identity (read-identity stage expected-key)]
-    (with-password stage #(verify-identity! identity % expected-key))))
+    (with-password stage #(verify-identity! identity %))))
 
 (def ^:private output-names
   ["backup_pub.key" "longterm.pub" "longterm.prv.bytes" "bailey-keychain.encrypted"])
@@ -85,7 +85,7 @@
                            updated {:perms "rw-------"})
           ;; Check the actual bytes before publishing any of them. Hard links
           ;; prevent collisions from replacing files in a concurrent restore.
-          (verify-identity! (read-identity pending expected-key) password expected-key)
+          (verify-identity! (read-identity pending expected-key) password)
           (doseq [file output-names]
             (fs/create-link (fs/path stage file) (fs/path pending file))))))))
 

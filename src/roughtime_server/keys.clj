@@ -100,7 +100,10 @@
 (defn mint-from-pkcs8
   "Verify a decrypted identity at startup, renewal or recovery.
    The caller clears the PKCS#8 bytes in a finally block."
-  [pkcs8 {:keys [b64] :as public} expires-in-seconds]
+  [pkcs8 {:keys [b64 hex] :as public} expires-in-seconds]
+  (when (and (contains? public :hex)
+             (not= hex (util/bytes->hex-string (util/b64->bytes b64))))
+    (throw (ex-info "The hex and Base64 keys in longterm.pub disagree" {})))
   (case (stored-key-type public)
     "ed25519"
     (mint-verified-certificate (ed/pkcs8->private-key pkcs8) b64 expires-in-seconds)

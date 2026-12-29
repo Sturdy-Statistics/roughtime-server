@@ -7,6 +7,15 @@ that verifies under the **original public key trusted by clients**.
 Never run `make -f bootstrap.mk secrets`, `clojure -X:make-backup-key` or
 `--provision-identity` during recovery. Those commands create new material.
 
+Both recovery paths support Ed25519 and experimental P-384. Keep each
+host's backups separate. The verifier checks the original Base64 pin
+and reads the signing type from `longterm.pub`. A missing type denotes
+legacy Ed25519. P-384 files carry `:public-key-type "ecdsa-p384"`.
+
+The systemd, Make and nginx commands below apply to the existing Ed25519
+deployment. For a local P-384 restore, follow steps 1 and 2, then use
+the [development setup](#restore-a-local-p-384-identity) below.
+
 ## 1. Prepare the inputs
 
 First preserve the original backup and any surviving installation. If the
@@ -70,7 +79,8 @@ clojure -M:recovery verify "$STAGE" "$EXPECTED_PUBKEY"
 
 Verification unlocks the keychain, decrypts the signing key and mints a
 temporary certificate verified against the trusted key. It leaves all files
-unchanged. Continue to step 3.
+unchanged. Continue to [local P-384 restore](#restore-a-local-p-384-identity)
+or step 3 for the existing Ed25519 deployment.
 
 ## 2B. The server password is lost
 
@@ -98,7 +108,35 @@ secure backup. Transfer only the five staged files to a fresh 0700 staging
 directory on the destination over a secure channel. Preserve the original
 backup separately until recovery is verified.
 
-## 3. Restore the server
+### Restore a local P-384 identity
+
+In an empty P-384 development checkout, point `STAGE` at the verified
+five-file directory from either recovery path. Use the original trusted
+Base64 pin in `EXPECTED_PUBKEY`. Start with new directories to avoid
+overwriting a live identity.
+
+```bash
+set -euo pipefail
+clojure -M:recovery verify "$STAGE" "$EXPECTED_PUBKEY"
+mkdir -m 700 artifacts secrets
+mkdir -p logs resources
+mkdir resources/tempel_server_keys
+install -m 600 "$STAGE"/{bailey-keychain.encrypted,longterm.prv.bytes,longterm.pub} artifacts/
+install -m 400 "$STAGE/password.bytes" secrets/
+install -m 600 "$STAGE/backup_pub.key" resources/tempel_server_keys/
+clojure -M:run --key-type ecdsa-p384 --port 5319
+```
+
+From a second Bash terminal in the P-384 client checkout, use the same trusted
+pin. Confirm that the verified `:response-version` is `2147484548` and
+preserve the current backup before removing working copies.
+
+```bash
+read -r -p 'Original Roughtime public key (Base64): ' EXPECTED_PUBKEY
+clojure -M:run --address 127.0.0.1:5319 --public-key "$EXPECTED_PUBKEY" --version-no 0x80000384
+```
+
+## 3. Restore the Ed25519 service
 
 On the destination, use `STAGE=/dev/shm/roughtime-secrets` and the trusted
 `EXPECTED_PUBKEY` from step 1. Restore the original backup public resource

@@ -1,43 +1,55 @@
 (ns roughtime-server.recovery-test
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is testing]]
+            [roughtime-protocol.p384 :as p384]
             [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.util :as u]
             [roughtime-server.recovery :as recovery]
             [sturdy.fs :as sfs]
             [taoensso.tempel :as tempel]))
 
-(defn- public-key [kp]
-  (sign/format-public-key (.getPublic kp)))
+(defn- identity-pair [key-type]
+  (case key-type
+    "ed25519" (let [kp (sign/gen-ed25519-kp)]
+                [kp (sign/format-public-key (.getPublic kp))])
+    "ecdsa-p384" (let [kp (p384/gen-key-pair)]
+                   [kp {:public-key-type key-type
+                        :b64 (u/bytes->b64 (p384/encode-public-key (.getPublic kp)))}])))
 
-(defn- stage! [dir]
+(defn- stage! [dir key-type]
   (let [password (byte-array 32 (byte 42))
         backup (tempel/keychain {})
         server (tempel/keychain {})
-        signing (sign/gen-ed25519-kp)
-        pub (public-key signing)]
+        [signing pub] (identity-pair key-type)]
     (sfs/spit-bytes! (fs/path dir "password.bytes") password)
     (sfs/spit-bytes! (fs/path dir "backup_pub.key") (tempel/keychain-freeze-public backup))
     (sfs/spit-bytes! (fs/path dir "bailey-keychain.encrypted")
                      (tempel/keychain-encrypt server {:password password :backup-key backup}))
     (sfs/spit-bytes! (fs/path dir "longterm.prv.bytes")
                      (tempel/encrypt-with-symmetric-key
-                      (sign/private-key->pkcs8 (.getPrivate signing)) server))
+                      (.getEncoded (.getPrivate signing)) server))
     (sfs/spit-edn! (fs/path dir "longterm.pub") pub)
     {:pin (:b64 pub) :backup backup}))
 
-(deftest verify-before-install
+(defn- check-saved-password [key-type]
   (fs/with-temp-dir [dir]
-    (let [{:keys [pin]} (stage! dir)
+    (let [{:keys [pin]} (stage! dir key-type)
           password (fs/path dir "password.bytes")
           public (fs/path dir "longterm.pub")
-          other (public-key (sign/gen-ed25519-kp))]
+          original (sfs/slurp-edn public)
+          [_ other] (identity-pair key-type)]
       (is (true? (recovery/verify! dir pin)))
       (testing "the reference key must come from outside the backup"
         (is (thrown-with-msg? Exception #"trusted" (recovery/verify! dir (:b64 other)))))
       (testing "an intact public file alone cannot prove control of the signing key"
         (sfs/spit-edn! public other)
-        (is (thrown-with-msg? Exception #"does not match" (recovery/verify! dir (:b64 other))))
-        (sfs/spit-edn! public {:b64 pin}))
+        (is (thrown-with-msg? Exception #"does not match|did not verify" (recovery/verify! dir (:b64 other)))))
+      (testing "a trusted pin cannot authorize unknown or inconsistent key metadata"
+        (doseq [bad [(assoc original :public-key-type "unknown")
+                     (assoc original :hex "00")]]
+          (sfs/spit-edn! public bad)
+          (is (thrown? clojure.lang.ExceptionInfo (recovery/verify! dir pin))))
+        (sfs/spit-edn! public original))
       (testing "a 32-byte but unrelated password cannot be resealed"
         (sfs/spit-bytes! password (byte-array 32))
         (is (thrown-with-msg? Exception #"cannot unlock" (recovery/verify! dir pin))))
@@ -50,9 +62,13 @@
           (is (thrown-with-msg? Exception #"bailey-keychain" (recovery/verify! dir pin)))
           (is (not (fs/exists? kc))))))))
 
-(deftest offline-recovery-preserves-the-source-and-its-recovery-key
+(deftest verify-before-install
+  (doseq [key-type ["ed25519" "ecdsa-p384"]]
+    (testing key-type (check-saved-password key-type))))
+
+(defn- check-offline-key [key-type]
   (fs/with-temp-dir [dir]
-    (let [{:keys [pin backup]} (stage! dir)
+    (let [{:keys [pin backup]} (stage! dir key-type)
           kc-file "bailey-keychain.encrypted"
           encrypted (sfs/slurp-bytes (fs/path dir kc-file))
           pub-path (fs/path dir "backup_pub.key")
@@ -79,3 +95,7 @@
       (let [updated (sfs/slurp-bytes (fs/path stage kc-file))]
         (is (nil? (tempel/keychain-decrypt updated {:password (byte-array 32 (byte 42))})))
         (is (some? (tempel/keychain-decrypt updated {:backup-key backup})))))))
+
+(deftest offline-recovery-preserves-the-source-and-its-recovery-key
+  (doseq [key-type ["ed25519" "ecdsa-p384"]]
+    (testing key-type (check-offline-key key-type))))
