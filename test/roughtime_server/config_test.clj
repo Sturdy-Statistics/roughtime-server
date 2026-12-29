@@ -54,7 +54,12 @@
       (is (thrown-with-msg? clojure.lang.ExceptionInfo diagnostic (config/parse! args))))))
 
 (deftest reject-ambiguous-provisioning
-  (doseq [args [["--provision-identity" "no"]
+  (doseq [args [["--key-type" "ecdsa-p384" "--key-type" "ed25519" "--provision-identity"]
+                ["--key-type" "bad" "--key-type" "ecdsa-p384"]
+                [":key-type" "ecdsa-p384" ":key-type" "ed25519"]
+                ["--provision-identity" "--key-type=bad" ":key-type" "ecdsa-p384"]
+                ["--provision-identity" ":key-type" "ed25519" "--key-type=ecdsa-p384"]
+                ["--provision-identity" "no"]
                 ["--provision-identity" "0"]
                 [":provision-identity" "flase"]
                 ["--provision-identity="]

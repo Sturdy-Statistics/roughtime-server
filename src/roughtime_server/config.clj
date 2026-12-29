@@ -59,6 +59,10 @@
     :port            {:coerce :long   :desc "UDP port (1 to 65535)" :alias :p :validate #(<= 1 % 65535)}
     :host            {:coerce :string :desc "UDP bind address" :validate text-value?}
     :key-type        {:coerce :string :desc "Signing identity (ed25519 or experimental ecdsa-p384)"
+                      :collect (fn [previous value]
+                                 (when (some? previous)
+                                   (throw (ex-info "Supply --key-type only once" {})))
+                                 value)
                       :validate #{"ed25519" "ecdsa-p384"}}
     :provision-identity {:coerce :boolean :desc "Create a new signing identity once and exit"}
     ;; workers
