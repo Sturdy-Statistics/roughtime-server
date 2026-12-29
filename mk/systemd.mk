@@ -30,6 +30,17 @@ $(UNIT_DEST) server-install-p384: $(SERVICE_SRC)
 
 server-install: $(UNIT_DEST) ## Install systemd unit and daemon-reload
 
+# A fixed transient unit name prevents overlapping runs. Pass the credential
+# variable through Make and the shell so systemd resolves it for this job.
+.PHONY: provision-p384
+provision-p384: ## Create a new experimental P-384 identity once using the staged JAR
+	sudo systemd-run --unit=roughtime-provision --wait --collect --pipe \
+	  -p User=roughtime -p Group=roughtime -p WorkingDirectory=/opt/roughtime \
+	  -p UMask=0077 \
+	  -p LoadCredentialEncrypted=password.bytes:/etc/roughtime/password.bytes.cred \
+	  /usr/bin/java -jar /opt/roughtime/current-standalone.jar \
+	  --key-type ecdsa-p384 --provision-identity --tpm-secrets-dir '$${CREDENTIALS_DIRECTORY}'
+
 server-enable: | $(UNIT_DEST) ## Enable and start after provisioning or restoring the identity
 	@echo ">> Enabling and starting $(SERVICE_NAME)..."
 	sudo systemctl enable --now "$(SERVICE_NAME)"

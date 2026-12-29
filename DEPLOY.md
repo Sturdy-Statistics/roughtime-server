@@ -3,7 +3,9 @@
 This guide covers deploying the server to an Amazon Linux 2023 instance.
 It *may* work on other RHEL-based instances, but this has not been tested.
 
-**For an existing server**, follow [Subsequent updates](#subsequent-updates)
+**For the dedicated P-384 host**, use [P-384 service selection](#p-384-service-selection).
+
+**For an existing Ed25519 server**, follow [Subsequent updates](#subsequent-updates)
 and [add the second listener](#upgrade-an-existing-proxy). Keep the existing
 credentials, signing identity and UDP 2002 rule.
 
@@ -21,7 +23,35 @@ Use this only on the **dedicated P-384 host**. Both hosts use the service name
 the production Ed25519 host on the standard unit. The nginx and public port
 instructions below cover the Ed25519 deployment.
 
-With the service stopped and a provisioned or restored P-384 identity, run
+#### First installation only
+
+Start from the P-384 server checkout with its matching protocol dependency.
+Use the existing [host setup](#1-initial-server-setup) and
+[credential procedure](#4-provision-credentials-on-a-new-server) on this
+new host. Save its recovery material separately, including the original
+`backup_pub.key` that belongs in every JAR for this host. Leave public
+ingress closed. Skip the Ed25519 provisioning command in step 5.
+
+On a **fresh host only**, with the service stopped, stage the P-384 build
+and explicitly create its signing identity. The install target pulls the
+current branch and builds the JAR on this host.
+
+```bash
+make -f server.mk install-jar &&
+make -f server.mk provision-p384
+```
+
+The transient job runs the staged JAR as `roughtime` with the installed
+encrypted credential and `--key-type ecdsa-p384 --provision-identity`.
+It exits without starting the UDP service. Record the printed `:b64` key
+independently, check `:public-key-type "ecdsa-p384"` and back up the
+[three signing artifacts](#initial-deploy) before enabling the service.
+On failure, stop and inspect the files. Never rerun provisioning to
+repair a partial installation or restore an identity.
+
+#### Select the service after provisioning or recovery
+
+With the service stopped and the P-384 identity in place, run
 
 ```bash
 make -f server.mk server-install-p384
@@ -38,6 +68,13 @@ step when restoring onto a replacement P-384 host.
 Without a drop-in, the empty argument list keeps the original Ed25519 command
 line compatible with older JARs. A missing or mismatched identity causes
 startup to fail. Never enable provisioning in the persistent service.
+
+After checking the unit and backup, run `make -f server.mk server-enable`.
+Confirm a signed response against the saved pin on `127.0.0.1:12002`.
+Use the [P-384 client command](README.md#experimental-p-384-identity) with
+port `12002` and require signed version `2147484548`. The Go checks below
+cover Ed25519. For subsequent P-384 releases use the existing `deploy`
+target without either provisioning command.
 
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 
@@ -274,7 +311,8 @@ This is a separate check. The deployment targets still pull and build on the hos
 
 ### Initial Deploy
 
-On a **new server only**, complete [credential setup](#4-provision-credentials-on-a-new-server)
+For P-384, use the [separate procedure](#p-384-service-selection) above.
+On a **new Ed25519 server only**, complete [credential setup](#4-provision-credentials-on-a-new-server)
 and save the recovery material first. The old `make -f server.mk server`
 shortcut now stops with instructions. The commands below stage the JAR,
 create the signing identity once under the service account and enable

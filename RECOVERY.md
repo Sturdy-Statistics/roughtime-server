@@ -4,17 +4,19 @@ Use this procedure when replacing a machine, resealing a credential or
 recovering from a lost server password. The goal is a fresh signed response
 that verifies under the **original public key trusted by clients**.
 
-Never run `make -f bootstrap.mk secrets`, `clojure -X:make-backup-key` or
-`--provision-identity` during recovery. Those commands create new material.
+Never run `make -f bootstrap.mk secrets`, `clojure -X:make-backup-key`,
+`make -f server.mk provision-p384` or `--provision-identity` during recovery.
+Those commands create new material.
 
 Both recovery paths support Ed25519 and experimental P-384. Keep each
 host's backups separate. The verifier checks the original Base64 pin
 and reads the signing type from `longterm.pub`. A missing type denotes
 legacy Ed25519. P-384 files carry `:public-key-type "ecdsa-p384"`.
 
-The systemd, Make and nginx commands below apply to the existing Ed25519
-deployment. For a local P-384 restore, follow steps 1 and 2, then use
-the [development setup](#restore-a-local-p-384-identity) below.
+On a dedicated P-384 host use the same restore and reseal steps. Skip the
+Ed25519 nginx, firewall and Go checks. Select the P-384 unit before enabling
+the service as described in step 3. For a local P-384 restore, follow steps
+1 and 2, then use the [development setup](#restore-a-local-p-384-identity) below.
 
 ## 1. Prepare the inputs
 
@@ -80,7 +82,7 @@ clojure -M:recovery verify "$STAGE" "$EXPECTED_PUBKEY"
 Verification unlocks the keychain, decrypts the signing key and mints a
 temporary certificate verified against the trusted key. It leaves all files
 unchanged. Continue to [local P-384 restore](#restore-a-local-p-384-identity)
-or step 3 for the existing Ed25519 deployment.
+or step 3 for a systemd deployment.
 
 ## 2B. The server password is lost
 
@@ -136,7 +138,7 @@ read -r -p 'Original Roughtime public key (Base64): ' EXPECTED_PUBKEY
 clojure -M:run --address 127.0.0.1:5319 --public-key "$EXPECTED_PUBKEY" --version-no 0x80000384
 ```
 
-## 3. Restore the Ed25519 service
+## 3. Restore the systemd service
 
 On the destination, use `STAGE=/dev/shm/roughtime-secrets` and the trusted
 `EXPECTED_PUBKEY` from step 1. Restore the original backup public resource
@@ -195,12 +197,16 @@ for file in bailey-keychain.encrypted longterm.prv.bytes longterm.pub; do
 done
 make -f bootstrap.mk reseal-secrets EXPECTED_PUBKEY="$EXPECTED_PUBKEY"
 make -f bootstrap.mk verify-secrets
-make -f server.mk server-enable
 ```
+
+On the P-384 host, follow [service selection after recovery](DEPLOY.md#select-the-service-after-provisioning-or-recovery)
+to install the drop-in, enable the service and verify the original P-384 pin.
+For Ed25519 run `make -f server.mk server-enable`.
 
 ## 4. Verify and clean up
 
-Check a fresh response against the original client key. With the
+Check a fresh response against the original client key. For P-384 use the
+signed loopback check in step 3. For Ed25519, with the
 [Go probe prerequisites](README.md#pre-deploy-interoperability-check)
 installed, run this on the server to check the default service port.
 
@@ -214,7 +220,7 @@ After success, confirm your offline backup is current, then run
 `make -f bootstrap.mk clean-secrets` on each machine using the default
 staging path. Remove any separate temporary working copies securely.
 
-After restoring nginx and the firewall rules, [verify signed replies from
+For Ed25519, after restoring nginx and the firewall rules, [verify signed replies from
 another machine](DEPLOY.md#test-from-another-machine) with the original key.
 Check UDP 2002 and, if RFC v1 was deployed, UDP 5319 as well.
 

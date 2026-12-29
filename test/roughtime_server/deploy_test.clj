@@ -41,6 +41,7 @@ case $1 in
   install) dst=\"${@: -1}\"; mkdir -p \"$(dirname \"$dst\")\"; cp \"${@: -2:1}\" \"$dst\" ;;
   systemd-analyze) test \"$2\" = verify && test -s \"$3\" ;;
   systemctl) test \"$2\" = daemon-reload ;;
+  systemd-run) if test -f \"$CALLS.fail\"; then exit 1; fi ;;
   *) exit 99 ;;
 esac\n")
       (fs/set-posix-file-permissions sudo "rwx------")
@@ -88,3 +89,27 @@ esac\n")
               (is (= "ecdsa-p384" (:key-type opts)))
               (is (not (:provision-identity opts)))
               (is (= ["127.0.0.1" 12002] ((juxt :host :port) opts))))))))))
+
+(deftest explicit-p384-provisioning
+  (with-service
+    (fn [run! unit calls]
+      (let [{:keys [exit err]} (run! "provision-p384")]
+        (is (zero? exit) err)
+        (when (zero? exit)
+          (let [command (str/trim (slurp calls))
+                [job args] (str/split command #" /usr/bin/java -jar /opt/roughtime/current-standalone\.jar ")
+                opts (config/parse! (str/split args #"\s+"))]
+            (is (str/starts-with? job "systemd-run "))
+            (doseq [option ["--unit=roughtime-provision" "--wait" "--collect" "--pipe"
+                            "User=roughtime" "Group=roughtime" "WorkingDirectory=/opt/roughtime"
+                            "UMask=0077" "LoadCredentialEncrypted=password.bytes:/etc/roughtime/password.bytes.cred"]]
+              (is (str/includes? job option) option))
+            (is (= "ecdsa-p384" (:key-type opts)))
+            (is (true? (:provision-identity opts)))
+            ;; The manager supplies this path, never the invoking shell.
+            (is (= "${CREDENTIALS_DIRECTORY}" (:tpm-secrets-dir opts)))
+            (is (= "artifacts" (:artifacts-dir opts))))
+          (spit (str calls ".fail") "")
+          (is (pos? (:exit (run! "provision-p384"))))
+          (is (not (fs/exists? unit)))
+          (is (not (str/includes? (slurp calls) "systemctl"))))))))

@@ -109,6 +109,9 @@ see the [temporary Go client check](#pre-deploy-interoperability-check).
 
 ### Experimental P-384 identity
 
+For a dedicated systemd host, follow the [P-384 service instructions](DEPLOY.md#p-384-service-selection).
+The commands here use a local development checkout.
+
 Each server uses one signing identity. The default `--key-type ed25519`
 also accepts existing Ed25519 files without a type field. Choose P-384
 in a fresh checkout with its own credentials and backup key. Follow
