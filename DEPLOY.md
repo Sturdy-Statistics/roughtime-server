@@ -20,8 +20,9 @@ until the next release. The experimental P-384 service uses a separate host.
 
 Use this only on the **dedicated P-384 host**. Both hosts use the service name
 `roughtime`, their own credentials and a loopback listener on UDP 12002. Keep
-the production Ed25519 host on the standard unit. The nginx and public port
-instructions below cover the Ed25519 deployment.
+the production Ed25519 host on the standard unit. Use the
+[single-listener proxy](#p-384-udp-proxy) for P-384. Sections 2 and 3 cover
+the two-port Ed25519 deployment.
 
 #### First installation only
 
@@ -76,6 +77,66 @@ port `12002` and require signed version `2147484548`. The Go checks below
 cover Ed25519. For subsequent P-384 releases use the existing `deploy`
 target without either provisioning command.
 
+### P-384 UDP proxy
+
+On the dedicated host, first verify the P-384 backend on `127.0.0.1:12002`.
+Keep public ingress closed. The [P-384 snippet](conf/nginx-roughtime-p384.conf)
+forwards **UDP 5319 only** to that backend. Use the same top-level stream
+include as the Ed25519 host. Add it once in `/etc/nginx/nginx.conf` outside
+`http {}`, or add just the include inside an existing `stream {}` block.
+
+```nginx
+stream {
+    include /etc/nginx/stream.conf.d/*.conf;
+}
+```
+
+Run the following from the server checkout. This replaces the managed
+`roughtime_serve.conf` even if a previous copy is newer. Preserve any local
+edits outside the include directory first. Use only the P-384 target here.
+The generic `nginx` and `nginx-config` targets are for the two-port host.
+
+```bash
+make -f bootstrap.mk nginx-config-p384
+```
+
+The target checks the configuration with [`nginx -T`](https://nginx.org/en/docs/switches.html)
+and confirms that nginx loaded the JSON log format and proxy files. It
+leaves the running process alone. Stop on any error. Check the full
+`sudo nginx -T` output for other snippets listening on UDP 2002 or 5319.
+
+After a successful check, run `make -f bootstrap.mk nginx-enable` on a
+fresh installation. If nginx is already running, reload with
+`make -f bootstrap.mk nginx-test`. Inspect the live UDP sockets.
+
+```bash
+sudo ss -lunp '( sport = :2002 or sport = :5319 or sport = :12002 )'
+```
+
+Expect nginx on UDP 5319, Java on `127.0.0.1:12002` and no listener on 2002.
+
+#### Verify P-384 on port 5319
+
+In the P-384 client checkout on the host, set `P384_KEY` to the independently
+saved Base64 public key and check the proxy on loopback.
+
+```bash
+clojure -M:run --address 127.0.0.1:5319 --public-key "$P384_KEY" --version-no 0x80000384
+```
+
+Require signed `:response-version 2147484548` and `:radi-micros 10000000`.
+For the first external test, allow only UDP 5319 from the test client's
+public IPv4 address (`/32`). Keep 2002 and 12002 closed. On that client
+use the same trusted key and set `HOST` to the P-384 host's address.
+
+```bash
+clojure -M:run --address "${HOST}:5319" --public-key "$P384_KEY" --version-no 0x80000384
+```
+
+Confirm the same signed version and radius before broadening access, then
+repeat the check. The stream access log should show `server_port` 5319
+and `upstream_addr` of `127.0.0.1:12002`.
+
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 
 This deployment uses systemd credentials and sandboxing, with TPM 2.0
@@ -91,8 +152,8 @@ support on compatible hosts.
 | **Invisible Process** | The server cannot see other system processes or user home directories.                                  |
 
 The [systemd unit](conf/roughtime.service) binds the JVM to `127.0.0.1:12002`.
-Only nginx needs public listeners. Both ports use the same backend and
-long-term public key.
+Only nginx needs public listeners. On the Ed25519 host both ports use
+the same backend and long-term public key.
 
 ## ❗ Security Trade-offs
 
@@ -151,6 +212,9 @@ make -f bootstrap.mk setup
 ```
 
 ## 2. Configure Nginx (UDP Proxy)
+
+**Ed25519 only.** For the separate experimental host, use the
+[P-384 proxy instructions](#p-384-udp-proxy).
 
 The [stream configuration](conf/nginx-roughtime.conf) uses two IPv4
 [UDP listeners](https://nginx.org/en/docs/stream/ngx_stream_core_module.html#listen)
@@ -234,6 +298,9 @@ should appear only on `127.0.0.1:12002`. Leave the unit's bind restrictions
 in place.
 
 ## 3. Firewall Configuration
+
+For P-384 follow the [single-port checks](#verify-p-384-on-port-5319).
+The following rules apply to the Ed25519 host.
 
 Use separate inbound **Custom UDP** rules in the EC2 security group and
 mirror them in any host firewall. Check [all security groups attached to

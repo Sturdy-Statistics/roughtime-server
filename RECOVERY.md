@@ -220,6 +220,9 @@ After success, confirm your offline backup is current, then run
 `make -f bootstrap.mk clean-secrets` on each machine using the default
 staging path. Remove any separate temporary working copies securely.
 
+For P-384, restore the [single-port proxy](DEPLOY.md#p-384-udp-proxy) and
+verify UDP 5319 with the original P-384 pin before reopening access.
+
 For Ed25519, after restoring nginx and the firewall rules, [verify signed replies from
 another machine](DEPLOY.md#test-from-another-machine) with the original key.
 Check UDP 2002 and, if RFC v1 was deployed, UDP 5319 as well.

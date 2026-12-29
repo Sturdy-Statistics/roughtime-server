@@ -541,9 +541,11 @@ For routine maintenance, follow [Update Amazon Linux 2023 and Java](OS_UPDATE.md
 
 - [Provisioning](DEPLOY.md#4-provision-credentials-on-a-new-server) encrypts the server password with `systemd-creds` using automatic key selection.
 - The [systemd service](conf/roughtime.service) listens only on `127.0.0.1:12002`.
-- [nginx](conf/nginx-roughtime.conf) forwards **UDP 2002** for existing clients
-  and **UDP 5319** for RFC v1 to that same backend. Both ports use one public
-  key. The request determines the wire version.
+- On the Ed25519 host, [nginx](conf/nginx-roughtime.conf) forwards **UDP 2002**
+  and **UDP 5319** to the same backend. Both ports use one public key.
+- On the separate experimental P-384 host, use
+  [`make -f bootstrap.mk nginx-config-p384`](DEPLOY.md#p-384-udp-proxy)
+  for **UDP 5319 only**. Verify the signed version `0x80000384` with its own pin.
 
 Servers running protocol 0.3.0 cannot sign RFC v1 replies. When upgrading, deploy
 an RFC-capable JAR, [update nginx separately](DEPLOY.md#upgrade-an-existing-proxy)

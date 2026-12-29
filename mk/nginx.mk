@@ -17,7 +17,7 @@ CONF_STREAM_DEST ?= $(STREAMD)/roughtime_serve.conf
 
 .PHONY: nginx nginx-config nginx-check-stream-include nginx-enable nginx-test nginx-clean
 
-nginx: nginx-config ## Install stream include prereqs, JSON log, UDP conf, enable, and test
+nginx: nginx-config ## Install and activate the Ed25519 proxy on UDP 2002 and 5319
 	$(SUBMAKE) nginx-enable
 	$(SUBMAKE) nginx-test
 
@@ -33,38 +33,23 @@ $(CONF_STREAM_DEST): $(CONF_UDP_SRC) | $(STREAMD)
 	@echo ">> Installing UDP RoughTime conf -> $(CONF_STREAM_DEST)"
 	sudo install -D -m 0644 "$<" "$@"
 
-nginx-check-stream-include: ## Verify nginx.conf includes stream{} or stream.conf.d/*.conf
-	@echo ">> Checking for 'stream' include in $(NGINX_MAIN)"
-	if grep -Eq '^[[:space:]]*stream[[:space:]]*\{' $(NGINX_MAIN) || \
-	   grep -Eq 'include[[:space:]]+/etc/nginx/stream\.conf\.d/\*\.conf;' $(NGINX_MAIN); then
-	    echo "   OK: stream context is present"
-	else
-	  echo "ERROR: No 'stream { ... }' block found in $(NGINX_MAIN)"
-	  echo "Please add the following outside your http block:"
-	  echo ""
-	  echo "stream {"
-	  echo "    include $(STREAMD)/*.conf;"
-	  echo "}"
-	  echo ""
-	  exit 1
-	fi
+nginx-config: $(CONF_JSON_DEST) $(CONF_STREAM_DEST) ## Install and check the Ed25519 listeners on 2002 and 5319
+	$(SUBMAKE) nginx-check-stream-include
 
-# nginx-check-stream-include: ## Verify nginx.conf includes stream{} or stream.conf.d/*.conf
-# 	@echo ">> Verifying Nginx includes the new stream configs..."
-# 	if sudo nginx -T 2>/dev/null | grep -q "$(CONF_STREAM_DEST)"; then
-# 	  echo "  OK: Nginx is picking up $(CONF_STREAM_DEST)";
-# 	else
-# 	  echo "ERROR: Nginx is NOT including the stream configs.";
-# 	  echo "Please ensure $(NGINX_MAIN) contains the following block:";
-# 	  echo "";
-# 	  echo "stream {";
-# 	  echo "    include $(STREAMD)/*.conf;";
-# 	  echo "}";
-# 	  echo "";
-# 	  exit 1;
-# 	fi
+# Replace the same managed file even when the dual-port copy is newer.
+.PHONY: nginx-config-p384
+nginx-config-p384: $(CONF_JSON_DEST) | $(STREAMD) ## Install and check UDP 5319 only on the P-384 host
+	sudo install -D -m 0644 conf/nginx-roughtime-p384.conf "$(CONF_STREAM_DEST)"
+	$(SUBMAKE) nginx-check-stream-include
 
-nginx-config: $(CONF_JSON_DEST) $(CONF_STREAM_DEST) nginx-check-stream-include
+nginx-check-stream-include: ## Validate nginx and confirm it loads both managed snippets
+	@dump=$$(sudo nginx -T -c "$(NGINX_MAIN)") || exit 1; \
+	for file in "$(CONF_JSON_DEST)" "$(CONF_STREAM_DEST)"; do \
+	  if ! grep -Fqx "# configuration file $$file:" <<< "$$dump"; then \
+	    echo "nginx did not load $$file. Check 'include $(STREAMD)/*.conf;' inside stream {}." >&2; \
+	    exit 1; \
+	  fi; \
+	done
 
 nginx-enable: ## Enable and start nginx (idempotent)
 	@echo ">> Enabling and starting nginx..."

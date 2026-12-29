@@ -150,6 +150,10 @@ changing credentials.
 
 ### From a separate client machine
 
+For the P-384 host, repeat the [UDP 5319 check](DEPLOY.md#verify-p-384-on-port-5319)
+with the original P-384 pin. Require `:response-version 2147484548` and
+skip the Ed25519 checks below.
+
 For a server offering RFC v1, repeat the
 [external checks on UDP 2002 and 5319](DEPLOY.md#test-from-another-machine)
 with the original public key. Require `:response-version 1` on 5319.
