@@ -49,9 +49,9 @@ for the failure and restart policy.
 
 ## Quick Start
 
-This development branch uses the sibling `../roughtime-protocol` checkout
-on `codex/roughtime-p384-verify` (tested at `c2f47af`) until the next
-protocol release. These quick start commands use the Ed25519 default.
+The Clojure CLI downloads [roughtime-protocol 0.5.0](https://clojars.org/com.sturdystats/roughtime-protocol/versions/0.5.0)
+from Clojars. These commands use the default Ed25519 identity.
+For [experimental P-384](#experimental-p-384-identity), provision a separate identity.
 
 ### 1. Provision a fresh development checkout
 

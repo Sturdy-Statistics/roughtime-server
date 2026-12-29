@@ -12,9 +12,10 @@ credentials, signing identity and UDP 2002 rule.
 **Before advertising RFC v1**, verify the [candidate JAR](README.md#testing-a-specific-build) passes
 **12 of 12** unfiltered probes, including strict `v1`. An older server
 can answer a v1 offer with a signed draft. Opening UDP 5319 alone cannot enable v1.
-This deployment guide covers the existing Ed25519 service. The current
-development [dependency](deps.edn) uses a sibling protocol checkout
-until the next release. The experimental P-384 service uses a separate host.
+
+Both hosts build from the server repository alone. The Clojure CLI resolves
+[roughtime-protocol 0.5.0](deps.edn) from Clojars. Each host keeps its own
+credentials, signing identity and backup public key.
 
 ### P-384 service selection
 
@@ -26,7 +27,7 @@ the two-port Ed25519 deployment.
 
 #### First installation only
 
-Start from the P-384 server checkout with its matching protocol dependency.
+Start from a fresh server checkout on the dedicated P-384 host.
 Use the existing [host setup](#1-initial-server-setup) and
 [credential procedure](#4-provision-credentials-on-a-new-server) on this
 new host. Save its recovery material separately, including the original
