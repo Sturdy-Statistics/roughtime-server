@@ -3,7 +3,12 @@
             [bailey.core :as bailey]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
+            [roughtime-protocol.cert :as cert]
+            [roughtime-protocol.compat :as compat]
+            [roughtime-protocol.p384 :as p384]
+            [roughtime-protocol.server :as protocol]
             [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.srv :as srv]
             [roughtime-protocol.util :as u]
             [roughtime-server.config :as config]
             [roughtime-server.core :as core]
@@ -34,6 +39,43 @@
         (let [saved (slurp (str public))]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"overwrite" (keys/make-secrets)))
           (is (= saved (slurp (str public)))))))))
+
+(deftest load-provisioned-p384
+  (with-artifacts
+    (fn [_ public]
+      (let [opts (assoc (config/config) :key-type "ecdsa-p384")]
+        (with-redefs [config/config (constantly opts)]
+          (with-out-str (keys/make-secrets))
+          (let [pin (keys/read-longterm-public-key)
+                raw (u/b64->bytes (:b64 pin))
+                certs (keys/mint-certificate 60)
+                v compat/p384-version]
+            (is (= [v] (filter integer? (keys certs))))
+            (is (cert/verify-cert? (certs v) (p384/decode-public-key raw) {:version v}))
+            (is (u/bytes= (srv/srv-value raw) (:srv certs)))
+            (with-redefs [protocol/mint-p384-certificate-map (constantly (dissoc certs :srv))]
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"SRV" (keys/mint-certificate 60))))
+            (let [other (p384/encode-public-key (.getPublic (p384/gen-key-pair)))]
+              (spit (str public) (pr-str (assoc pin :b64 (u/bytes->b64 other)
+                                                    :hex (u/bytes->hex-string other))))
+              (is (thrown? clojure.lang.ExceptionInfo (keys/mint-certificate 60))))))))))
+
+(deftest require-the-configured-key-type
+  (doseq [[provision start] [["ecdsa-p384" "ed25519"] ["ed25519" "ecdsa-p384"]]]
+    (with-artifacts
+      (fn [_ public]
+        (let [opts (config/config)]
+          (with-redefs [config/config (constantly (assoc opts :key-type provision))]
+            (with-out-str (keys/make-secrets)))
+          (spit (config/bailey-keychain-path) "existing")
+          (let [original (slurp (str public))]
+            (with-redefs [config/config (constantly (assoc opts :key-type start))
+                          bailey/decrypt (fn [_] (throw (AssertionError. "unexpected decryption")))]
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"key-type"
+                                    (keys/check-startup-identity! false)))
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"key-type"
+                                    (keys/mint-certificate 60))))
+            (is (= original (slurp (str public))))))))))
 
 (deftest minting-never-creates-an-identity
   (with-artifacts

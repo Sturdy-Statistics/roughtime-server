@@ -107,6 +107,36 @@ A verified response includes `:midp` and `:skew`. Stop the server with
 Ctrl-C. To check interoperability without provisioning a local identity,
 see the [temporary Go client check](#pre-deploy-interoperability-check).
 
+### Experimental P-384 identity
+
+Each server uses one signing identity. The default `--key-type ed25519`
+also accepts existing Ed25519 files without a type field. Choose P-384
+in a fresh checkout with its own credentials and backup key. Follow
+[step 1](#1-provision-a-fresh-development-checkout) through
+`clojure -X:make-backup-key`, replacing the final provisioning command
+with the first command below. Move the offline backup to secure storage
+as in step 1.
+
+```bash
+# Once, on a fresh installation
+clojure -M:run --key-type ecdsa-p384 --provision-identity
+
+# Every start
+clojure -M:run --key-type ecdsa-p384 --port 5319
+```
+
+The P-384 public file records `:public-key-type "ecdsa-p384"` and the
+52-byte padded key in Base64 and hex. Startup checks the selected type,
+the delegation and the server selector. Changing the flag cannot convert
+an existing identity. Keep the original key and backups for each host.
+
+From the P-384 client checkout, set `P384_KEY` to the original `:b64`
+value and verify the signed version is `2147484548`.
+
+```bash
+clojure -M:run --address 127.0.0.1:5319 --public-key "$P384_KEY" --version-no 0x80000384
+```
+
 ### Check RFC v1 and typed drafts locally
 
 For the optional UDP test, check out the [client](https://github.com/Sturdy-Statistics/roughtime-client)
@@ -230,7 +260,7 @@ The [opt-in test](roughenough/roughtime_server/roughenough_test.clj) runs the
 Rust client against this server's UDP pipeline. It binds to `127.0.0.1` on
 an OS-assigned port, generates a disposable P-384 identity in memory and
 stops the pipeline afterward. It skips provisioning, stored keys and rotation.
-The regular server still uses Ed25519 and the Go check still covers 12 versions.
+The server defaults to Ed25519 and the Go check covers its 12 versions.
 
 From the server checkout, build the [pinned Rust client](https://github.com/int08h/roughenough/tree/aa28f53a3ce0df7f975a1d612d991ea480a35abd)
 with Rust 1.94.1 and Cargo. Skip the clone if that checkout already exists.

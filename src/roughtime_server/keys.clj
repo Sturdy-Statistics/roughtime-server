@@ -56,31 +56,35 @@
         (throw (ex-info "Missing identity file. Restore it from backup or explicitly provision a new server."
                         {:path (str p)}))))))
 
+(defn read-longterm-public-key []
+  (sfs/slurp-edn (public-lt-path)))
+
+(defn- stored-key-type [public]
+  ;; Existing Ed25519 public files contain only :hex and :b64.
+  (get public :public-key-type "ed25519"))
+
+(defn- configured-public-key []
+  (let [public (read-longterm-public-key)]
+    (when-not (= (config/key-type) (stored-key-type public))
+      (throw (ex-info "--key-type does not match longterm.pub" {})))
+    public))
+
 (defn check-startup-identity! [provision?]
   ;; Bailey creates a keychain during initialization if its file is missing.
   (check-identity-files! [(longterm-path) (public-lt-path) (config/bailey-keychain-path)]
-                         provision?))
-
-(defn- read-longterm!!
-  []
-  (check-identity-files! [(longterm-path) (public-lt-path)] false)
-  (let [lt-e     (sfs/slurp-bytes (longterm-path))
-        lt-prv!! (bailey/decrypt lt-e)]
-    (try
-      (ed/pkcs8->private-key lt-prv!!)
-      (finally
-        (zero-byte-array lt-prv!!)))))
-
-(defn read-longterm-public-key
-  []
-  (-> (public-lt-path)
-      sfs/slurp-edn))
+                         provision?)
+  (when-not provision? (configured-public-key)))
 
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; new certificate
 
+(defn- check-selector [raw cert-map]
+  (when-not (util/bytes= (srv/srv-value raw) (:srv cert-map))
+    (throw (ex-info "SRV does not match longterm.pub" {})))
+  cert-map)
+
 (defn mint-verified-certificate
-  "Bind both the delegation and the SRV selector to the configured long-term key."
+  "Bind an Ed25519 delegation and SRV selector to the expected public key."
   [lt!! expected-public-key expires-in-seconds]
   (let [raw (util/b64->bytes expected-public-key)
         pub (ed/raw-pub32->public-key raw)
@@ -90,18 +94,34 @@
                   {:expires-in-seconds expires-in-seconds})]
     (when-not (cert/verify-cert? (get cert-map version) pub {:version version})
       (throw (ex-info "Long-term signing key does not match longterm.pub" {})))
-    (when-not (util/bytes= (srv/srv-value raw) (:srv cert-map))
-      (throw (ex-info "SRV does not match longterm.pub" {})))
-    cert-map))
+    (check-selector raw cert-map)))
+
+(defn mint-from-pkcs8
+  "Verify a decrypted identity at startup, renewal or recovery.
+   The caller clears the PKCS#8 bytes in a finally block."
+  [pkcs8 {:keys [b64] :as public} expires-in-seconds]
+  (case (stored-key-type public)
+    "ed25519"
+    (mint-verified-certificate (ed/pkcs8->private-key pkcs8) b64 expires-in-seconds)
+
+    "ecdsa-p384"
+    (let [raw (util/b64->bytes b64)
+          pair (KeyPair. (p384/decode-public-key raw) (p384/pkcs8->private-key pkcs8))]
+      ;; The protocol verifies the delegation against this pair's public key.
+      (check-selector raw (server/mint-p384-certificate-map
+                           pair {:expires-in-seconds expires-in-seconds})))
+
+    (throw (ex-info "Unknown public-key-type in longterm.pub" {}))))
 
 (defn mint-certificate [expires-in-seconds]
-  (let [cert-map (mint-verified-certificate (read-longterm!!)
-                                            (:b64 (read-longterm-public-key))
-                                            expires-in-seconds)]
-    (t/log! {:level :info
-             :id ::new-certificate
-             :msg "minted new certificate"})
-    cert-map))
+  (check-identity-files! [(longterm-path) (public-lt-path)] false)
+  (let [public (configured-public-key)
+        pkcs8 (bailey/decrypt (sfs/slurp-bytes (longterm-path)))]
+    (try
+      (let [cert-map (mint-from-pkcs8 pkcs8 public expires-in-seconds)]
+        (t/log! {:level :info :id ::new-certificate :msg "minted new certificate"})
+        cert-map)
+      (finally (zero-byte-array pkcs8)))))
 
 (defn check-cert-expiration
   "Report expiration using the fiducial version's delegation."
