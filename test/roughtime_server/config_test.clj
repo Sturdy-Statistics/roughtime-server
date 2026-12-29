@@ -24,6 +24,16 @@
     (is (false? (:provision-identity (config/parse! ["--provision-identity" "false"]))))
     (is (false? (:provision-identity (config/parse! ["--provision-identity=false"]))))))
 
+(deftest explicit-key-type
+  (is (= "ed25519" (:key-type (config/parse! []))))
+  (is (= "ed25519" (:key-type (config/parse! ["--key-type" "ed25519"]))))
+  (doseq [args [["--key-type=ecdsa-p384" "--provision-identity"]
+                [":key-type" "ecdsa-p384"]]]
+    (is (= "ecdsa-p384" (:key-type (config/parse! args)))))
+  (is (re-find #"--key-type.*ecdsa-p384" (config/usage)))
+  (doseq [args [["--key-type"] ["--key-type=unknown"] ["--key-type" "--provision-identity"]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"key-type" (config/parse! args)))))
+
 (deftest reject-invalid-options
   (doseq [[args diagnostic]
           [[["--max-bacth-size" "32"] #"max-bacth-size"]

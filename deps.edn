@@ -10,7 +10,7 @@
         jarohen/chime             {:mvn/version "0.3.3"}
         com.sturdystats/bailey    {:mvn/version "0.0.8"}
 
-        com.sturdystats/roughtime-protocol {:mvn/version "0.4.0"}}
+        com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}
 
  :aliases {:run
            {:main-opts ["-m" "roughtime-server.core"]}
@@ -21,7 +21,6 @@
 
            :roughenough
            {:extra-paths ["roughenough"]
-            :override-deps {com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}
             :exec-args {:dirs ["roughenough"]}}
 
            :recovery

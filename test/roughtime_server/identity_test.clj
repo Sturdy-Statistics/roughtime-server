@@ -20,6 +20,21 @@
         (t/with-min-level :warn
           (f (fs/path dir "longterm.prv.bytes") (fs/path dir "longterm.pub")))))))
 
+(deftest provision-p384-once
+  (with-artifacts
+    (fn [private public]
+      (let [opts (assoc (config/config) :key-type "ecdsa-p384")]
+        (with-redefs [config/config (constantly opts)]
+          (with-out-str (keys/make-secrets)))
+        (let [{:keys [public-key-type hex b64]} (keys/read-longterm-public-key)]
+          (is (= "ecdsa-p384" public-key-type))
+          (is (= 52 (count (u/b64->bytes b64))))
+          (is (= hex (u/bytes->hex-string (u/b64->bytes b64)))))
+        (is (= "rw-------" (fs/posix->str (fs/posix-file-permissions private))))
+        (let [saved (slurp (str public))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"overwrite" (keys/make-secrets)))
+          (is (= saved (slurp (str public)))))))))
+
 (deftest minting-never-creates-an-identity
   (with-artifacts
     (fn [private public]

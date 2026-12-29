@@ -6,6 +6,7 @@
    [sturdy.fs :as sfs]
    ;;
    [roughtime-protocol.sign :as ed]
+   [roughtime-protocol.p384 :as p384]
    [roughtime-protocol.cert :as cert]
    [roughtime-protocol.config :as protocol-config]
    [roughtime-protocol.server :as server]
@@ -33,12 +34,12 @@
       fs/absolutize))
 
 ;;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;;; longterm ed25519 keypair file
+;;; Long-term signing identity
 
 (defn- write-longterm!
   [path ^KeyPair lt!!]
   (let [^PrivateKey lt-prv!! (.getPrivate lt!!)
-        ^bytes      pkcs8!!  (ed/private-key->pkcs8 lt-prv!!)]
+        ^bytes      pkcs8!!  (.getEncoded lt-prv!!)]
    (try
      (let [^bytes lt-e (bailey/encrypt pkcs8!!)]
        (sfs/spit-bytes! path lt-e {:atomic? true
@@ -113,8 +114,15 @@
 
 (defn make-secrets []
   (check-identity-files! [(longterm-path) (public-lt-path)] true)
-  (let [^KeyPair lt (ed/gen-ed25519-kp)
-        public (ed/format-public-key (.getPublic lt))]
+  (let [[^KeyPair lt public]
+        (case (config/key-type)
+          "ed25519" (let [pair (ed/gen-ed25519-kp)]
+                      [pair (ed/format-public-key (.getPublic pair))])
+          "ecdsa-p384" (let [pair (p384/gen-key-pair)
+                             raw (p384/encode-public-key (.getPublic pair))]
+                         [pair {:public-key-type "ecdsa-p384"
+                                :b64 (util/bytes->b64 raw)
+                                :hex (util/bytes->hex-string raw)}]))]
     ;; Publish complete files without replacing either name, even if two
     ;; provisioning commands race. A partial pair requires manual recovery.
     (fs/with-temp-dir [dir {:dir (config/artifacts-dir)}]

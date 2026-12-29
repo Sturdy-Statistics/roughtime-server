@@ -10,7 +10,9 @@ credentials, signing identity and UDP 2002 rule.
 **Before advertising RFC v1**, verify the [candidate JAR](README.md#testing-a-specific-build) passes
 **12 of 12** unfiltered probes, including strict `v1`. An older server
 can answer a v1 offer with a signed draft. Opening UDP 5319 alone cannot enable v1.
-The [server dependency](deps.edn) pins protocol 0.4.0 from Clojars.
+This deployment guide covers the existing Ed25519 service. The current
+development [dependency](deps.edn) uses a sibling protocol checkout
+until the next release. The experimental P-384 service will use a separate host.
 
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 

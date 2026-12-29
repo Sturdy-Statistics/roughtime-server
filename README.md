@@ -49,10 +49,9 @@ for the failure and restart policy.
 
 ## Quick Start
 
-The server builds and runs from this checkout alone. On first use, the
-Clojure CLI downloads
-[roughtime-protocol 0.4.0](https://clojars.org/com.sturdystats/roughtime-protocol/versions/0.4.0)
-from Clojars.
+This development branch uses the sibling `../roughtime-protocol` checkout
+on `codex/roughtime-p384-verify` (tested at `c2f47af`) until the next
+protocol release. These quick start commands use the Ed25519 default.
 
 ### 1. Provision a fresh development checkout
 
@@ -111,7 +110,7 @@ see the [temporary Go client check](#pre-deploy-interoperability-check).
 ### Check RFC v1 and typed drafts locally
 
 For the optional UDP test, check out the [client](https://github.com/Sturdy-Statistics/roughtime-client)
-at `../roughtime-client` with protocol 0.4.0. Run `clojure -X:test:loopback`
+at `../roughtime-client` with the same protocol. Run `clojure -X:test:loopback`
 from that client checkout to check signed IPv4 and IPv6 exchanges using
 disposable keys and ephemeral ports.
 
@@ -233,8 +232,6 @@ an OS-assigned port, generates a disposable P-384 identity in memory and
 stops the pipeline afterward. It skips provisioning, stored keys and rotation.
 The regular server still uses Ed25519 and the Go check still covers 12 versions.
 
-Only the `:roughenough` alias selects the development protocol checkout at
-`../roughtime-protocol` (tested at `e70d7f8` on `codex/roughtime-p384-verify`).
 From the server checkout, build the [pinned Rust client](https://github.com/int08h/roughenough/tree/aa28f53a3ce0df7f975a1d612d991ea480a35abd)
 with Rust 1.94.1 and Cargo. Skip the clone if that checkout already exists.
 

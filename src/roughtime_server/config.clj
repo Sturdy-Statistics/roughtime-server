@@ -16,6 +16,7 @@
   { ;; server
    :port           2002
    :host           "127.0.0.1"
+   :key-type       "ed25519"
    ;; workers
    :num-workers      2
    :max-batch-size 256
@@ -57,6 +58,8 @@
     :help            {:coerce :boolean :desc "Show this help and exit" :alias :h}
     :port            {:coerce :long   :desc "UDP port (1 to 65535)" :alias :p :validate #(<= 1 % 65535)}
     :host            {:coerce :string :desc "UDP bind address" :validate text-value?}
+    :key-type        {:coerce :string :desc "Signing identity (ed25519 or experimental ecdsa-p384)"
+                      :validate #{"ed25519" "ecdsa-p384"}}
     :provision-identity {:coerce :boolean :desc "Create a new signing identity once and exit"}
     ;; workers
     :num-workers     {:coerce :long   :desc "Number of Worker Threads"     :validate pos-long?}
@@ -158,6 +161,7 @@
 
 (defn port []           (cfg-get :port))
 (defn host []           (cfg-get :host))
+(defn key-type []       (get (require-config) :key-type (:key-type defaults)))
 
 (defn num-workers []    (cfg-get :num-workers))
 (defn max-batch-size [] (cfg-get :max-batch-size))
