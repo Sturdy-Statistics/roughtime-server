@@ -129,6 +129,9 @@
           (throw (ex-info "Current online certificate is outside its signing window" {})))
         (when-not (valid-at? (:validity-micros new) now)
           (throw (ex-info "New online certificate is outside its signing window" {})))
+        ;; Both on-disk keys could have been replaced by another matching pair.
+        (when (and current (not (util/bytes= (:srv current) (:srv new))))
+          (throw (ex-info "Long-term identity changed during renewal" {})))
         (reset! cert new)))
     (t/log! {:level :info
              :id ::cert-install

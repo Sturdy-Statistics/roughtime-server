@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [roughtime-protocol.cert :as cert]
             [roughtime-protocol.config :as protocol-config]
+            [roughtime-protocol.p384 :as p384]
             [roughtime-protocol.server :as protocol]
             [roughtime-protocol.sign :as sign]
             [roughtime-protocol.srv :as srv]
@@ -56,7 +57,7 @@
 
 (deftest first-install-and-weekly-rotation
   (let [old (eight-day-delegation)
-        replacement {:new true :validity-micros [0 Long/MAX_VALUE]}]
+        replacement {:new true :srv (:srv old) :validity-micros [0 Long/MAX_VALUE]}]
     (with-redefs [core/cert (atom nil)
                   keys/mint-certificate (constantly old)]
       (let [{:keys [signals error]} (at-second 1700000000
@@ -70,6 +71,29 @@
           (is (identical? replacement @core/cert))
           (is (= [::core/cert-exp ::core/cert-install] (mapv :id signals)))
           (is (= "1d" (get-in signals [0 :data :expires-in]))))))))
+
+(deftest p384-weekly-renewal
+  (let [lt (p384/gen-key-pair)
+        mint #(protocol/mint-p384-certificate-map lt {:expires-in-seconds 691200})
+        old (at-second 1700000000 mint)]
+    (with-redefs [core/cert (atom old)
+                  keys/mint-certificate (fn [_] (mint))]
+      (let [{:keys [signals error]} (at-second 1700604800
+                                      #(t/with-signals :trap (core/install-new-cert!)))]
+        (is (nil? error))
+        (is (= [::core/cert-exp ::core/cert-install] (mapv :id signals)))
+        (is (= "1d" (get-in signals [0 :data :expires-in])))
+        (is (u/bytes= (:srv old) (:srv @core/cert)))
+        (is (not= (:online-prv!! old) (:online-prv!! @core/cert)))))))
+
+(deftest renewal-cannot-switch-long-term-identities
+  (let [p #(protocol/mint-p384-certificate-map (p384/gen-key-pair))
+        ed #(protocol/mint-new-certificate-map (.getPrivate (sign/gen-ed25519-kp)))]
+    (doseq [[old replacement] [[(p) (p)] [(p) (ed)] [(ed) (ed)]]]
+      (with-redefs [core/cert (atom old) keys/mint-certificate (constantly replacement)]
+        (let [{:keys [error]} (t/with-signals :trap (core/install-new-cert!))]
+          (is (= "Long-term identity changed during renewal" (some-> error ex-message)))
+          (is (identical? old @core/cert)))))))
 
 (deftest expiration-is-reported-even-if-replacement-fails
   (let [old (eight-day-delegation)

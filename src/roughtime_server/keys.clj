@@ -8,6 +8,7 @@
    [roughtime-protocol.sign :as ed]
    [roughtime-protocol.p384 :as p384]
    [roughtime-protocol.cert :as cert]
+   [roughtime-protocol.compat :as compat]
    [roughtime-protocol.config :as protocol-config]
    [roughtime-protocol.server :as server]
    [roughtime-protocol.srv :as srv]
@@ -124,9 +125,11 @@
       (finally (zero-byte-array pkcs8)))))
 
 (defn check-cert-expiration
-  "Report expiration using the fiducial version's delegation."
+  "Read the delegation belonging to the active signing identity."
   [cert-map]
-  (let [version protocol-config/fiducial-version
+  (let [version (case (get cert-map :algorithm :ed25519)
+                  :ed25519 protocol-config/fiducial-version
+                  :ecdsa-p384 compat/p384-version)
         certificate (get cert-map version)]
     (when-not (bytes? certificate)
       (throw (ex-info "Missing online certificate" {:version version})))
