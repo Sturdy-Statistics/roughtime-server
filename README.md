@@ -183,12 +183,13 @@ from the server checkout to test both paths with disposable material.
 clojure -M:recovery-test
 ```
 
-The drill provisions a temporary identity and checks that startup exits 1
-when either the backup public key or the credential is missing, one at a
-time. It restores each file, verifies a UDP response, deletes
-the source files and restores into fresh JVMs. It removes the original server
-password before testing offline recovery. Each reply must validate with the
-original public key. It uses real Bailey encryption and loopback UDP, and
+The drill provisions separate P-384 and Ed25519 identities. For each one
+it checks that startup exits 1 when the backup public key or the credential
+is missing, one at a time. It deletes the source files and restores into
+fresh JVMs, first with the saved password and then, after deleting that
+password, with the offline key. On the original and both restored servers,
+it verifies UDP replies against the original public key before and after
+online key renewal. It uses real Bailey encryption and loopback UDP, and
 simulates systemd's credential file. No TPM, root access or production keys
 are needed. The regular test suite checks the Make recipes with simulated
 privileged commands.
