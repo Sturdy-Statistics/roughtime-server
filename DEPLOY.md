@@ -12,7 +12,32 @@ credentials, signing identity and UDP 2002 rule.
 can answer a v1 offer with a signed draft. Opening UDP 5319 alone cannot enable v1.
 This deployment guide covers the existing Ed25519 service. The current
 development [dependency](deps.edn) uses a sibling protocol checkout
-until the next release. The experimental P-384 service will use a separate host.
+until the next release. The experimental P-384 service uses a separate host.
+
+### P-384 service selection
+
+Use this only on the **dedicated P-384 host**. Both hosts use the service name
+`roughtime`, their own credentials and a loopback listener on UDP 12002. Keep
+the production Ed25519 host on the standard unit. The nginx and public port
+instructions below cover the Ed25519 deployment.
+
+With the service stopped and a provisioned or restored P-384 identity, run
+
+```bash
+make -f server.mk server-install-p384
+sudo systemctl cat roughtime.service
+```
+
+This installs the [shared unit](conf/roughtime.service) and a [systemd
+drop-in](conf/p384.conf) at `/etc/systemd/system/roughtime.service.d/10-p384.conf`.
+Check for `ROUGHTIME_KEY_ARGS=:key-type ecdsa-p384` in the drop-in. The
+installer verifies the unit and reloads systemd. It leaves the service stopped
+and never generates keys. Ordinary upgrades preserve the drop-in. Repeat this
+step when restoring onto a replacement P-384 host.
+
+Without a drop-in, the empty argument list keeps the original Ed25519 command
+line compatible with older JARs. A missing or mismatched identity causes
+startup to fail. Never enable provisioning in the persistent service.
 
 ## 🛡️ Security Architecture: Sturdy Statistics Roughtime Server
 

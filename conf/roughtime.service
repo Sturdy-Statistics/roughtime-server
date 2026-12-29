@@ -19,6 +19,9 @@ LoadCredentialEncrypted=password.bytes:/etc/roughtime/password.bytes.cred
 # Env vars
 Environment=LOG_PATH=/opt/roughtime/logs/roughtime.log
 Environment=ARTIFACTS_DIR=artifacts
+# The P-384 host overrides this in roughtime.service.d/10-p384.conf.
+# An unbraced $VAR contributes zero arguments on existing Ed25519 hosts.
+Environment=ROUGHTIME_KEY_ARGS=
 
 # app entrypoint
 Type=exec
@@ -31,7 +34,7 @@ ExecStart=/usr/bin/java \
   :artifacts-dir "${ARTIFACTS_DIR}" \
   :log-path ${LOG_PATH} \
   :host "127.0.0.1" \
-  :port 12002
+  :port 12002 $ROUGHTIME_KEY_ARGS
 
 # Graceful shutdown:
 # send SIGTERM to main proc, then SIGKILL to all procs after TimeoutStopSec

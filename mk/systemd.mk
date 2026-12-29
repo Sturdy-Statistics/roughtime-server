@@ -8,16 +8,24 @@ UNIT_DEST    ?= /etc/systemd/system/$(SERVICE_NAME).service
 
 .PHONY: server-install server-enable server-restart server-stop server-status server-logs server-uninstall
 
-$(UNIT_DEST): $(SERVICE_SRC)
-	@echo ">> Installing systemd unit: $< -> $@"
+# Always refresh the base unit on explicit P-384 setup. Older units ignore
+# the drop-in. Regular upgrades replace only the base and retain the selection.
+.PHONY: server-install-p384
+server-install-p384: ## Select experimental P-384 on its dedicated host without starting it
+
+$(UNIT_DEST) server-install-p384: $(SERVICE_SRC)
+	@echo ">> Installing systemd unit: $< -> $(UNIT_DEST)"
 	test -f "$<" || { echo "ERROR: missing $<"; exit 1; }
 
 	# analyze before install
 	sudo systemd-analyze verify "$<" || { echo "ERROR: Unit verify FAILED"; exit 2; }
-	sudo install -C -m 0644 "$<" "$@"
+	sudo install -C -m 0644 "$<" "$(UNIT_DEST)"
+	if [[ "$@" == server-install-p384 ]]; then \
+	  sudo install -D -m 0644 conf/p384.conf "$(UNIT_DEST).d/10-p384.conf"; \
+	fi
 
 	# analyze before reload -- belt and suspenders
-	@sudo systemd-analyze verify "$@"
+	@sudo systemd-analyze verify "$(UNIT_DEST)"
 	sudo systemctl daemon-reload
 
 server-install: $(UNIT_DEST) ## Install systemd unit and daemon-reload
